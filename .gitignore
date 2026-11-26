@@ -9,6 +9,7 @@ ui/node_modules/
 
 # Secrets — NEVER commit
 .env
+.env.bk
 config.json
 
 # Runtime state — personal data
