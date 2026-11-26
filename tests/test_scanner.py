@@ -44,6 +44,26 @@ def test_build_search_query_uses_included_titles():
     assert out == 'site:example.com ("backend engineer" OR "full stack developer")'
 
 
+def test_candidate_filters_apply_to_relevant_fields():
+    job = {"title": "Senior Backend Engineer", "location": "Remote, UK",
+           "content": "Works with Java teams in India and Pakistan."}
+    assert scanner._job_matches_candidate_filters(job, {})
+    assert not scanner._job_matches_candidate_filters({**job, "title": "Java Engineer"}, {})
+    assert not scanner._job_matches_candidate_filters({**job, "location": "India"}, {})
+    assert not scanner._job_matches_candidate_filters(job, {"candidate": {"excluded_titles": ["senior"]}})
+
+
+def test_score_jobs_keeps_unknown_language(monkeypatch):
+    job = {"company": "Acme", "location": "Remote", "title": "Backend Engineer", "url": "u"}
+    response = [{"job_number": 1, "score": 90, "title": "Backend Engineer",
+                 "english_working_language": None, "other_language_required": None,
+                 "worth_applying": True}]
+    monkeypatch.setattr(scanner, "chat_with_llm", lambda *a, **k: json.dumps(response))
+    result = scanner.score_jobs([job], "resume", {})
+    assert len(result) == 1
+    assert result[0]["english_working_language"] is None
+
+
 def test_company_careers_urls_combines_primary_and_extra():
     company = {
         "careers_url": "https://example.com/careers",

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import ipaddress
+import importlib.util
 import json
 import mimetypes
 import os
@@ -256,11 +257,17 @@ def _job_for_ui(job: dict) -> dict:
         "region": job.get("region") or "",
         "score": job.get("score"),
         "source": job.get("source") or ("linkedin" if "linkedin.com" in str(job.get("url")) else "careers"),
-        "scan_date": job.get("scan_date") or "",
+        "scan_date": job.get("scan_date") or job.get("discovered_at") or "",
         "reason": job.get("reason") or "",
         "stack": job.get("stack") or "",
         "worth_applying": job.get("worth_applying"),
         "content": content[:1200],
+        "posted_at": job.get("date_posted") or job.get("posted_at") or "",
+        "work_arrangement": job.get("work_arrangement") or "",
+        "employer_region_evidence": job.get("employer_region_evidence") or "",
+        "remote_eligibility_evidence": job.get("remote_eligibility_evidence") or "",
+        "sponsorship_evidence": job.get("sponsorship_evidence") or "",
+        "work_authorization_evidence": job.get("work_authorization_evidence") or "",
     }
 
 
@@ -357,11 +364,14 @@ def _add_company(payload: dict) -> dict:
 def _history_analytics(history: list) -> dict:
     jobs = [job for job in history if isinstance(job, dict)]
     scores = [job.get("score") for job in jobs if isinstance(job.get("score"), (int, float))]
-    source_counts = {"linkedin": 0, "careers": 0}
+    source_counts = {"linkedin": 0, "careers": 0, "jobspy": 0, "other": 0}
     company_counts: dict[str, int] = {}
     location_counts: dict[str, int] = {}
     for job in jobs:
-        source = "linkedin" if job.get("source") in {"linkedin", "apify_linkedin"} else "careers"
+        raw_source = job.get("source") or "careers"
+        source = ("jobspy" if str(raw_source).startswith("jobspy_") else
+                  "linkedin" if raw_source in {"linkedin", "apify_linkedin"} else
+                  "careers" if raw_source == "careers" else "other")
         source_counts[source] += 1
         company = str(job.get("company") or "Unknown company")
         location = str(job.get("location") or "Location not listed")
@@ -427,6 +437,9 @@ def _scan_runs(entries: list[dict]) -> list[dict]:
 def build_dashboard() -> dict:
     last_scan = _read_json("last_scan.json", [])
     history = _read_json("job_history.json", [])
+    discovery = _read_json("discovery.json", {})
+    if not isinstance(discovery, dict):
+        discovery = {}
     seen = _read_json("seen_jobs.json", {})
     config = _read_project_json(CONFIG_FILE, {})
     companies = _read_project_json(COMPANIES_FILE, [])
@@ -480,6 +493,15 @@ def build_dashboard() -> dict:
         "latest": {"apify": latest_apify, "careers": latest_careers},
         "analytics": _history_analytics(history) if isinstance(history, list) else _history_analytics([]),
         "runs": _scan_runs(entries),
+        "source_availability": {
+            "jobspy_installed": importlib.util.find_spec("jobspy") is not None,
+            "apify_enabled": bool(config.get("apify_linkedin", {}).get("enabled")),
+        },
+        "discovery": {
+            "jobs": [_job_for_ui(job) for job in discovery.get("jobs", []) if isinstance(job, dict)],
+            "candidates": [candidate for candidate in discovery.get("candidates", []) if isinstance(candidate, dict)],
+            "sources": [source for source in discovery.get("sources", []) if isinstance(source, dict)],
+        },
         "companies": [_company_for_ui(company, history if isinstance(history, list) else []) for company in companies if isinstance(company, dict)],
         "events": recent_events,
         "new_jobs": [_job_for_ui(job) for job in last_scan] if isinstance(last_scan, list) else [],

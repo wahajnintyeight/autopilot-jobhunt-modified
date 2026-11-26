@@ -73,6 +73,30 @@ def test_fallback_all_models_fail(monkeypatch):
         llm_utils.chat_with_fallback(_client(create), {}, [{"role": "user", "content": "x"}])
 
 
+def test_provider_api_keys_split_and_dedupes():
+    cfg = {"mistral_api_key": "k1, k2 ,k1"}
+    keys = llm_utils._provider_api_keys(cfg, ("mistral_api_key",), ("MISTRAL_API_KEY",))
+    assert keys == ["k1", "k2"]
+
+
+def test_mistral_tries_multiple_keys(monkeypatch):
+    seen = []
+
+    monkeypatch.setattr(llm_utils, "_make_openai_client", lambda key, base_url: key)
+
+    def fake_chat(llm, *args, **kwargs):
+        seen.append(llm)
+        if llm == "bad1":
+            raise RuntimeError("boom")
+        return "ok"
+
+    monkeypatch.setattr(llm_utils, "_chat_openai_compatible", fake_chat)
+
+    out = llm_utils._chat_with_mistral({"mistral_api_key": "bad1,good2"}, [{"role": "user", "content": "x"}], 0.1, 10)
+    assert out == "ok"
+    assert seen == ["bad1", "good2"]
+
+
 # --- provider dispatch ---------------------------------------------------------
 
 def test_chat_with_llm_routes_openrouter(monkeypatch):
@@ -94,6 +118,44 @@ def test_chat_with_llm_routes_claude_cli(monkeypatch):
 def test_chat_with_llm_routes_deepseek(monkeypatch):
     monkeypatch.setattr(llm_utils, "_chat_with_deepseek", lambda *a, **k: "DS")
     assert llm_utils.chat_with_llm({"llm_provider": "deepseek"}, []) == "DS"
+
+
+def test_chat_with_llm_falls_back_deepseek_to_mistral(monkeypatch):
+    order = []
+
+    def deepseek(*a, **k):
+        order.append("deepseek")
+        raise RuntimeError("deepseek down")
+
+    def mistral(*a, **k):
+        order.append("mistral")
+        return "MISTRAL"
+
+    monkeypatch.setattr(llm_utils, "_chat_with_deepseek", deepseek)
+    monkeypatch.setattr(llm_utils, "_chat_with_mistral", mistral)
+    monkeypatch.setattr(llm_utils, "_chat_with_google", lambda *a, **k: "GOOGLE")
+
+    assert llm_utils.chat_with_llm({"llm_provider": "deepseek"}, []) == "MISTRAL"
+    assert order == ["deepseek", "mistral"]
+
+
+def test_chat_with_llm_falls_back_deepseek_to_google(monkeypatch):
+    order = []
+
+    def deepseek(*a, **k):
+        order.append("deepseek")
+        raise RuntimeError("deepseek down")
+
+    def mistral(*a, **k):
+        order.append("mistral")
+        raise RuntimeError("mistral down")
+
+    monkeypatch.setattr(llm_utils, "_chat_with_deepseek", deepseek)
+    monkeypatch.setattr(llm_utils, "_chat_with_mistral", mistral)
+    monkeypatch.setattr(llm_utils, "_chat_with_google", lambda *a, **k: "GOOGLE")
+
+    assert llm_utils.chat_with_llm({"llm_provider": "deepseek"}, []) == "GOOGLE"
+    assert order == ["deepseek", "mistral"]
 
 
 def test_chat_with_llm_routes_huggingface(monkeypatch):

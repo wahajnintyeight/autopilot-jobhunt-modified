@@ -83,6 +83,14 @@ def _execute(task: ScheduledTask) -> None:
     if task.action == "scan":
         _run_with_lock(task.name, _scan_task)
         return
+    if task.action == "jobspy_scan":
+        from job_hunt.discovery_scan import run_jobspy_scan
+        def jobspy_task() -> None:
+            result = run_jobspy_scan(load_config())
+            if result["errors"] or any(source.get("status") != "returned_results" for source in result["sources"]):
+                raise RuntimeError("JobSpy scan had failures or uncertain board responses; inspect discovery source status")
+        _run_with_lock(task.name, jobspy_task)
+        return
     if task.action == "apify_scan":
         _run_with_lock(task.name, _apify_scan_task)
         return

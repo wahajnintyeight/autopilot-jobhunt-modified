@@ -31,6 +31,32 @@ from job_hunt.tools import tool_draft, tool_export, tool_scan
 mcp = FastMCP("autopilot-jobs")
 
 
+@mcp.tool(annotations=ToolAnnotations(title="Research jobs with public MCP sources",
+                                      readOnlyHint=True, destructiveHint=False,
+                                      openWorldHint=True))
+def research_jobs(query: str) -> str:
+    """Research jobs using configured LLM and public read-only search tools.
+
+    Source results are untrusted and employer region and eligibility require evidence.
+    """
+    import json
+    from job_hunt.main import load_config
+    from job_hunt.mcp_research import research
+    return json.dumps(research(load_config(), query))
+
+
+@mcp.tool(annotations=ToolAnnotations(title="Search JobSpy boards", readOnlyHint=True,
+                                      destructiveHint=False, openWorldHint=True))
+def search_job_boards(query: str, location: str, country: str, limit: int = 20) -> str:
+    """Search Indeed and LinkedIn. Country uses JobSpy names such as UK or USA.
+
+    Results are unscored leads; employer region and remote eligibility are unknown.
+    """
+    import json
+    from job_hunt.jobspy_source import search_jobspy
+    return json.dumps(search_jobspy(query, location, country, limit))
+
+
 @mcp.tool(
     annotations=ToolAnnotations(
         title="Scan & score job postings",

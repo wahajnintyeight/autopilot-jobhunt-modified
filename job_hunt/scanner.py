@@ -50,7 +50,6 @@ DEFAULT_INCLUDED_TITLE_TERMS = [
 ]
 
 DEFAULT_EXCLUDED_TITLE_TERMS = [
-    "senior",
     "staff",
     "principal",
     "lead",
@@ -95,20 +94,20 @@ For each job output:
   "title": "extracted job title",
   "stack": "key tech from JD (comma-separated, max 6 items)",
   "location_remote": "location + remote policy",
-  "english_working_language": true/false,
-  "other_language_required": true/false,
+  "english_working_language": true/false/null,
+  "other_language_required": true/false/null,
   "reason": "one sentence why this fits or doesn't fit the candidate",
   "worth_applying": true/false
 }}
 
 Scoring: 80-100 near-perfect; 60-79 good fit; 40-59 partial; <40 poor.
 Language policy:
-- English must be the working language of the role and the job posting must be usable in English.
+- Use null when the working language or language requirements are unknown.
 - German, French, or any other additional language is optional unless the JD explicitly says it is required, mandatory, or essential.
 - Do not infer a language requirement from the country, city, or office location.
 - Set english_working_language=false if the role is conducted in a non-English language or the posting explicitly requires a non-English working language.
 - Set other_language_required=true only when a non-English language is explicitly required. Optional or nice-to-have language skills must be false.
-- A job is not worth applying to unless english_working_language=true and other_language_required=false.
+- A job is not worth applying to if English is explicitly not the working language or another language is explicitly required. Unknown is not a rejection.
 If included titles are provided, only jobs whose title clearly matches one of them should be worth applying.
 If excluded titles are provided, any job matching them should be worth applying=false.
 If excluded locations are provided, any job whose location mentions one of them should be worth applying=false.
@@ -199,18 +198,19 @@ def _job_filter_text(job: dict) -> str:
 
 
 def _job_matches_candidate_filters(job: dict, config: dict) -> bool:
-    text = _job_filter_text(job)
+    title = "\n".join(str(job.get(key) or "") for key in ("title", "extracted_title"))
+    location = str(job.get("location") or "")
 
     excluded_terms = _candidate_excluded_titles(config)
-    if any(_term_in_text(term, text) for term in excluded_terms):
+    if any(_term_in_text(term, title) for term in excluded_terms):
         return False
 
     excluded_locations = _candidate_excluded_locations(config)
-    if any(_term_in_text(term, text) for term in excluded_locations):
+    if any(_term_in_text(term, location) for term in excluded_locations):
         return False
 
     included_titles = _candidate_included_titles(config)
-    if included_titles and not any(_term_in_text(term, text) for term in included_titles):
+    if included_titles and not any(_term_in_text(term, title) for term in included_titles):
         return False
 
     return True
@@ -567,6 +567,19 @@ def _score_and_publish_jobs(
     if not jobs:
         return []
 
+    logger.info("%s: scoring %d job(s)...", source_label, len(jobs))
+    try:
+        scored: list[dict] = []
+        for i in range(0, len(jobs), 10):
+            batch = jobs[i: i + 10]
+            logger.debug("%s: scoring batch %d (%d jobs)...", source_label, i // 10 + 1, len(batch))
+            scored.extend(score_jobs(batch, resume, {**config, "_raise_scoring_errors": True}))
+    except Exception as score_err:
+        logger.error("%s scoring failed: %s", source_label, score_err)
+        if errors is not None:
+            errors.append(f"⚠️ Scoring failed for {source_label}: {score_err}")
+        return []
+
     if seen_urls is not None:
         seen_urls.update(j["url"] for j in jobs if j.get("url"))
     if seen_apify_job_ids is not None:
@@ -577,19 +590,6 @@ def _score_and_publish_jobs(
         if seen_apify_job_ids is not None:
             state["seen_apify_job_ids"] = list(seen_apify_job_ids)
         save_state(state)
-
-    logger.info("%s: scoring %d job(s)...", source_label, len(jobs))
-    try:
-        scored: list[dict] = []
-        for i in range(0, len(jobs), 10):
-            batch = jobs[i: i + 10]
-            logger.debug("%s: scoring batch %d (%d jobs)...", source_label, i // 10 + 1, len(batch))
-            scored.extend(score_jobs(batch, resume, config))
-    except Exception as score_err:
-        logger.error("%s scoring failed: %s", source_label, score_err)
-        if errors is not None:
-            errors.append(f"⚠️ Scoring failed for {source_label}: {score_err}")
-        scored = jobs
 
     if scored:
         if all_scored_jobs is not None:
@@ -673,7 +673,8 @@ def run_apify_scan(config: dict) -> None:
         job["scan_date"] = scan_date
 
     LAST_SCAN_FILE.parent.mkdir(exist_ok=True)
-    LAST_SCAN_FILE.write_text(json.dumps(all_scored_jobs, indent=2))
+    if all_scored_jobs or not errors:
+        LAST_SCAN_FILE.write_text(json.dumps(all_scored_jobs, indent=2))
     logger.debug(f"Last scan saved: {len(all_scored_jobs)} total jobs → {LAST_SCAN_FILE}")
 
     history: list[dict] = []
@@ -706,6 +707,9 @@ def run_apify_scan(config: dict) -> None:
         error_msg = f"<b>Apify Job Hunt Errors — {date_str}</b>\n" + "\n".join(errors)
         send_telegram(tg["token"], tg["chat_id"], error_msg)
 
+    if not top_jobs and errors:
+        logger.warning("Apify scan incomplete; no empty-result notification will be sent.")
+        return
     if not top_jobs:
         logger.info("No matching Apify jobs found today.")
         if telegram_configured:
@@ -877,12 +881,18 @@ def score_jobs(jobs: list[dict], resume: str, config: dict) -> list[dict]:
         elapsed = time.time() - t0
         start, end = raw.find("["), raw.rfind("]") + 1
         if start == -1:
-            logger.error("  LLM returned no JSON array")
-            return []
+            raise ValueError("LLM returned no JSON array")
         scored = json.loads(raw[start:end])
+        if not isinstance(scored, list):
+            raise ValueError("LLM returned invalid scores")
+        numbers = [item.get("job_number") for item in scored if isinstance(item, dict)]
+        if config.get("_raise_scoring_errors") and sorted(numbers, key=str) != sorted(range(1, len(filtered_jobs) + 1), key=str):
+            raise ValueError("LLM returned incomplete or duplicate job scores")
         logger.debug(f"  LLM scoring complete in {elapsed:.1f}s — {len(scored)} results parsed")
     except Exception as e:
         logger.error(f"  Scoring error: {e}")
+        if config.get("_raise_scoring_errors"):
+            raise RuntimeError("Scoring failed; jobs remain retryable") from e
         return []
 
     results = []
@@ -891,9 +901,9 @@ def score_jobs(jobs: list[dict], resume: str, config: dict) -> list[dict]:
         title = item.get("title", "?")
         reason = item.get("reason", "")
         worth = item.get("worth_applying", False)
-        english_working_language = item.get("english_working_language", False)
-        other_language_required = item.get("other_language_required", False)
-        if english_working_language is not True or other_language_required is True:
+        english_working_language = item.get("english_working_language")
+        other_language_required = item.get("other_language_required")
+        if english_working_language is False or other_language_required is True:
             worth = False
             logger.debug("    Skipping %s - English working language policy not met", title)
         logger.debug(f"    [{score:3d}] {title} — {reason[:80]}")
@@ -1051,27 +1061,22 @@ def run_scan(config: dict, companies: list[dict]) -> None:
 
             logger.info(f"  {len(new_jobs)} new job URL(s) — fetching details...")
             new_jobs = fetch_job_details(tf, new_jobs)
-            seen_urls.update(j["url"] for j in new_jobs)
-
-            # Persist seen URLs after each company so an interrupted scan (Ctrl-C,
-            # crash, network drop) doesn't re-process these URLs next time. The
-            # final save at the end of run_scan also stamps last_scan time.
-            state["seen_urls"] = list(seen_urls)
-            save_state(state)
-
             logger.info(f"  Scoring {len(new_jobs)} job(s)...")
             scored: list[dict] = []
             try:
                 for i in range(0, len(new_jobs), 10):
                     batch = new_jobs[i: i + 10]
                     logger.debug(f"  Scoring batch {i // 10 + 1} ({len(batch)} jobs)...")
-                    batch_scored = score_jobs(batch, resume, config)
+                    batch_scored = score_jobs(batch, resume, {**config, "_raise_scoring_errors": True})
                     scored.extend(batch_scored)
             except Exception as score_err:
                 logger.error(f"  Scoring failed: {score_err}")
                 errors.append(f"⚠️ Scoring failed for {company['name']}: {score_err}")
-                logger.warning(f"  Saving {len(new_jobs)} unscored job(s) as fallback")
-                scored = new_jobs
+                continue
+
+            seen_urls.update(j["url"] for j in new_jobs)
+            state["seen_urls"] = list(seen_urls)
+            save_state(state)
 
             if scored:
                 all_scored_jobs.extend(scored)
@@ -1115,7 +1120,8 @@ def run_scan(config: dict, companies: list[dict]) -> None:
         job["scan_date"] = scan_date
 
     LAST_SCAN_FILE.parent.mkdir(exist_ok=True)
-    LAST_SCAN_FILE.write_text(json.dumps(all_scored_jobs, indent=2))
+    if all_scored_jobs or not errors:
+        LAST_SCAN_FILE.write_text(json.dumps(all_scored_jobs, indent=2))
     logger.debug(f"Last scan saved: {len(all_scored_jobs)} total jobs → {LAST_SCAN_FILE}")
 
     history: list[dict] = []
@@ -1154,6 +1160,9 @@ def run_scan(config: dict, companies: list[dict]) -> None:
         error_msg = f"<b>Job Hunt Errors ? {date_str}</b>\n" + "\n".join(errors)
         send_telegram(tg["token"], tg["chat_id"], error_msg)
 
+    if not top_jobs and errors:
+        logger.warning("Scan incomplete; no empty-result notification will be sent.")
+        return
     if not top_jobs:
         logger.info("No matching jobs found today.")
         if telegram_configured:

@@ -2,6 +2,7 @@ import json
 import os
 import subprocess
 import time
+from collections.abc import Iterable
 from typing import Any, cast
 
 from openai import OpenAI, RateLimitError
@@ -14,10 +15,68 @@ logger = get_logger()
 # openai/anthropic SDKs default to 600s, so a single stalled free-tier model can
 # freeze a scan for 10 minutes. claude_cli has its own subprocess timeout (300s).
 _LLM_REQUEST_TIMEOUT = 120.0
+_DEEPSEEK_BASE_URL = "https://api.deepseek.com"
+_DEFAULT_MISTRAL_BASE_URL = "https://api.mistral.ai/v1"
+_DEFAULT_GOOGLE_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
+_DEFAULT_ZAI_BASE_URL = "https://api.z.ai/api/paas/v4/"
 
 
 def _make_openai_client(api_key: str | None, base_url: str) -> OpenAI:
     return OpenAI(api_key=api_key, base_url=base_url, timeout=_LLM_REQUEST_TIMEOUT)
+
+
+def _split_csv_values(value: Any) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, str):
+        raw_values = [value]
+    elif isinstance(value, Iterable):
+        raw_values = [str(v) for v in value]
+    else:
+        raw_values = [str(value)]
+
+    items: list[str] = []
+    for raw in raw_values:
+        for part in str(raw).split(","):
+            cleaned = part.strip()
+            if cleaned:
+                items.append(cleaned)
+    return items
+
+
+def _dedupe_preserve_order(values: list[str]) -> list[str]:
+    seen: set[str] = set()
+    deduped: list[str] = []
+    for value in values:
+        if value in seen:
+            continue
+        seen.add(value)
+        deduped.append(value)
+    return deduped
+
+
+def _is_placeholder_key(value: str) -> bool:
+    return (
+        not value
+        or value.startswith("YOUR_")
+        or value.startswith("your_")
+        or value.endswith("_HERE")
+        or value.endswith("_here")
+    )
+
+
+def _provider_api_keys(config: dict, config_keys: tuple[str, ...], env_keys: tuple[str, ...]) -> list[str]:
+    keys: list[str] = []
+    for key in config_keys:
+        for value in _split_csv_values(config.get(key)):
+            if not _is_placeholder_key(value):
+                keys.append(value)
+    if not keys:
+        for env_key in env_keys:
+            for value in _split_csv_values(os.getenv(env_key)):
+                if not _is_placeholder_key(value):
+                    keys.append(value)
+    return _dedupe_preserve_order(keys)
 
 
 def _make_openrouter_client(config: dict) -> OpenAI:
@@ -39,6 +98,7 @@ def _chat_openai_compatible(
     fallback_key: str,
     default_primary: str,
     default_fallbacks: tuple[str, ...] = (),
+    credential_hint: str | None = None,
 ) -> str:
     return chat_with_fallback(
         llm,
@@ -50,6 +110,7 @@ def _chat_openai_compatible(
         fallback_key=fallback_key,
         default_primary=default_primary,
         default_fallbacks=default_fallbacks,
+        credential_hint=credential_hint,
     )
 
 
@@ -141,14 +202,14 @@ def _chat_with_claude_cli(config: dict, messages: list[dict], temperature: float
 
 
 def _chat_with_deepseek(config: dict, messages: list[dict], temperature: float, max_tokens: int) -> str:
-    api_key = config.get("deepseek_api_key") or os.getenv("DEEPSEEK_API_KEY")
-    if not api_key:
+    api_keys = _provider_api_keys(config, ("deepseek_api_key",), ("DEEPSEEK_API_KEY", "DEEPSEEK_API_KEYS"))
+    if not api_keys:
         raise RuntimeError("DEEPSEEK_API_KEY not set. Add it to your .env file.")
     model = config.get("deepseek_model", "deepseek-v4-flash")
-    logger.debug(f"LLM call → DeepSeek / {model}")
-    llm = _make_openai_client(api_key, "https://api.deepseek.com")
-    return _chat_openai_compatible(
-        llm,
+    return _chat_with_provider_keys(
+        "deepseek",
+        _DEEPSEEK_BASE_URL,
+        api_keys,
         config,
         messages,
         temperature,
@@ -157,6 +218,69 @@ def _chat_with_deepseek(config: dict, messages: list[dict], temperature: float, 
         fallback_key="deepseek_fallback_models",
         default_primary=model,
         default_fallbacks=("deepseek-v4-pro",),
+        credential_hint="DEEPSEEK_API_KEY",
+    )
+
+
+def _chat_with_mistral(config: dict, messages: list[dict], temperature: float, max_tokens: int) -> str:
+    api_keys = _provider_api_keys(
+        config,
+        ("mistral_api_key",),
+        ("MISTRAL_API_KEY", "MISTRAL_API_KEYS", "MISTRAL_KEY"),
+    )
+    if not api_keys:
+        raise RuntimeError("MISTRAL_API_KEY not set. Add it to your .env file.")
+    model = config.get("mistral_model", "mistral-large-latest")
+    return _chat_with_provider_keys(
+        "mistral",
+        _DEFAULT_MISTRAL_BASE_URL,
+        api_keys,
+        config,
+        messages,
+        temperature,
+        max_tokens,
+        primary_key="mistral_model",
+        fallback_key="mistral_fallback_models",
+        default_primary=model,
+        default_fallbacks=("mistral-large-latest",),
+        credential_hint="MISTRAL_API_KEY",
+    )
+
+
+def _chat_with_google(config: dict, messages: list[dict], temperature: float, max_tokens: int) -> str:
+    api_keys = _provider_api_keys(
+        config,
+        ("google_api_key",),
+        ("GOOGLE_KEY", "GOOGLE_API_KEY", "GOOGLE_API_KEYS", "GEMINI_API_KEY", "GEMINI_API_KEYS"),
+    )
+    if not api_keys:
+        raise RuntimeError("GOOGLE_KEY not set. Add it to your .env file.")
+    model = config.get("google_model", "gemini-2.5-flash")
+    return _chat_with_provider_keys(
+        "google",
+        _DEFAULT_GOOGLE_BASE_URL,
+        api_keys,
+        config,
+        messages,
+        temperature,
+        max_tokens,
+        primary_key="google_model",
+        fallback_key="google_fallback_models",
+        default_primary=model,
+        default_fallbacks=("gemini-2.5-pro",),
+        credential_hint="GOOGLE_KEY",
+    )
+
+
+def _chat_with_zai(config: dict, messages: list[dict], temperature: float, max_tokens: int) -> str:
+    api_keys = _provider_api_keys(config, ("zai_api_key",), ("ZAI_API_KEY", "ZAI_API_KEYS"))
+    if not api_keys:
+        raise RuntimeError("ZAI_API_KEY not set. Add it to your .env file.")
+    return _chat_with_provider_keys(
+        "zai", _DEFAULT_ZAI_BASE_URL, api_keys, config, messages, temperature, max_tokens,
+        primary_key="zai_model", fallback_key="zai_fallback_models",
+        default_primary=config.get("zai_model", "glm-4.7-flash"),
+        credential_hint="ZAI_API_KEY",
     )
 
 
@@ -185,6 +309,49 @@ def _chat_with_huggingface(config: dict, messages: list[dict], temperature: floa
     )
 
 
+def _chat_with_provider_keys(
+    provider_name: str,
+    base_url: str,
+    api_keys: list[str],
+    config: dict,
+    messages: list[dict],
+    temperature: float,
+    max_tokens: int,
+    *,
+    primary_key: str,
+    fallback_key: str,
+    default_primary: str,
+    default_fallbacks: tuple[str, ...] = (),
+    credential_hint: str | None = None,
+) -> str:
+    failures: list[str] = []
+    for key_idx, api_key in enumerate(api_keys, 1):
+        logger.debug(f"LLM provider → {provider_name} key {key_idx}/{len(api_keys)}")
+        llm = _make_openai_client(api_key, base_url)
+        try:
+            return _chat_openai_compatible(
+                llm,
+                config,
+                messages,
+                temperature,
+                max_tokens,
+                primary_key=primary_key,
+                fallback_key=fallback_key,
+                default_primary=default_primary,
+                default_fallbacks=default_fallbacks,
+                credential_hint=credential_hint,
+            )
+        except RuntimeError as e:
+            failures.append(f"key {key_idx}: {e}")
+            logger.warning(f"LLM provider {provider_name} key {key_idx} failed: {e}")
+
+    detail = "; ".join(failures) if failures else "unknown error"
+    raise RuntimeError(
+        f"All {provider_name} API keys failed ({len(failures)}/{len(api_keys)} tried). "
+        f"Failures: {detail}"
+    )
+
+
 def chat_with_llm(
     config: dict,
     messages: list[dict],
@@ -197,7 +364,24 @@ def chat_with_llm(
     if provider == "claude_cli":
         return _chat_with_claude_cli(config, messages, temperature, max_tokens)
     if provider == "deepseek":
-        return _chat_with_deepseek(config, messages, temperature, max_tokens)
+        failures: list[str] = []
+        for candidate in (_chat_with_deepseek, _chat_with_mistral, _chat_with_google, _chat_with_zai):
+            try:
+                return candidate(config, messages, temperature, max_tokens)
+            except RuntimeError as e:
+                failures.append(f"{candidate.__name__}: {e}")
+                logger.warning("Provider fallback failed: %s", e)
+        detail = "; ".join(failures) if failures else "unknown error"
+        raise RuntimeError(
+            "All deepseek, mistral, google, and zai providers failed. "
+            f"Failures: {detail}"
+        )
+    if provider == "mistral":
+        return _chat_with_mistral(config, messages, temperature, max_tokens)
+    if provider in ("google", "gemini"):
+        return _chat_with_google(config, messages, temperature, max_tokens)
+    if provider in ("zai", "z.ai"):
+        return _chat_with_zai(config, messages, temperature, max_tokens)
     if provider in ("huggingface", "hf"):
         return _chat_with_huggingface(config, messages, temperature, max_tokens)
     return chat_with_fallback(_make_openrouter_client(config), config, messages, temperature, max_tokens)
@@ -215,6 +399,7 @@ def chat_with_fallback(
     default_primary: str = "nvidia/nemotron-3-super-120b-a12b:free",
     default_fallbacks: tuple[str, ...] = (),
     provider_hint: str = "openrouter",
+    credential_hint: str | None = None,
 ) -> str:
     primary = config.get(primary_key, default_primary)
     fallbacks = config.get(fallback_key, list(default_fallbacks))
@@ -224,9 +409,12 @@ def chat_with_fallback(
     # final error message points at the right credential instead of always
     # blaming OpenRouter.
     provider = (config.get("llm_provider") or provider_hint).lower()
-    credential_hint = {
+    credential_hint = credential_hint or {
         "openrouter": "OPENROUTER_API_KEY",
         "deepseek": "DEEPSEEK_API_KEY",
+        "mistral": "MISTRAL_API_KEY",
+        "google": "GOOGLE_KEY",
+        "gemini": "GOOGLE_KEY",
         "huggingface": "HUGGINGFACE_API_KEY",
         "hf": "HUGGINGFACE_API_KEY",
         "anthropic": "ANTHROPIC_API_KEY",
@@ -244,6 +432,7 @@ def chat_with_fallback(
                     messages=cast("Any", messages),
                     temperature=temperature,
                     max_tokens=max_tokens,
+                    **({"extra_body": {"thinking": {"type": "disabled"}}} if credential_hint == "ZAI_API_KEY" else {}),
                 )
                 elapsed = time.time() - t0
                 text = resp.choices[0].message.content or ""

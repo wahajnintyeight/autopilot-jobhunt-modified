@@ -65,6 +65,19 @@ def load_config() -> dict:
         "DEEPSEEK_API_KEY": "deepseek_api_key",
         "DEEPSEEK_MODEL": "deepseek_model",
         "DEEPSEEK_FALLBACK_MODELS": "deepseek_fallback_models",
+        "MISTRAL_API_KEY": "mistral_api_key",
+        "MISTRAL_API_KEYS": "mistral_api_key",
+        "MISTRAL_MODEL": "mistral_model",
+        "MISTRAL_FALLBACK_MODELS": "mistral_fallback_models",
+        "GOOGLE_KEY": "google_api_key",
+        "GOOGLE_API_KEY": "google_api_key",
+        "GOOGLE_API_KEYS": "google_api_key",
+        "GEMINI_API_KEY": "google_api_key",
+        "GEMINI_API_KEYS": "google_api_key",
+        "GOOGLE_MODEL": "google_model",
+        "GEMINI_MODEL": "google_model",
+        "GOOGLE_FALLBACK_MODELS": "google_fallback_models",
+        "GEMINI_FALLBACK_MODELS": "google_fallback_models",
         "HF_TOKEN": "huggingface_api_key",
         "HUGGINGFACEHUB_API_TOKEN": "huggingface_api_key",
         "HUGGINGFACE_MODEL": "huggingface_model",
@@ -275,6 +288,35 @@ def main() -> None:
     if cmd == "ui":
         from job_hunt.ui_server import main as run_ui_server
         run_ui_server(sys.argv[2:])
+        return
+
+    if cmd == "jobspy-scan":
+        from job_hunt.discovery_scan import run_jobspy_scan
+        print(json.dumps(run_jobspy_scan(load_config()), indent=2))
+        return
+
+    if cmd == "research":
+        from job_hunt.mcp_research import research
+        if len(sys.argv) < 3:
+            sys.exit("Usage: autopilot research QUERY")
+        print(json.dumps(research(load_config(), " ".join(sys.argv[2:])), indent=2))
+        return
+
+    if cmd == "jobspy":
+        import argparse
+        from job_hunt.jobspy_source import search_jobspy
+        parser = argparse.ArgumentParser(prog="autopilot jobspy")
+        parser.add_argument("query")
+        parser.add_argument("--location", required=True)
+        parser.add_argument("--country", required=True, help="JobSpy country name, e.g. UK or USA")
+        parser.add_argument("--limit", type=int, default=20)
+        parser.add_argument("--save", action="store_true", help="Save unscored leads for dashboard review")
+        args = parser.parse_args(sys.argv[2:])
+        result = search_jobspy(args.query, args.location, args.country, args.limit)
+        if args.save:
+            from job_hunt.discovery_store import save_jobspy_results
+            result["saved"] = save_jobspy_results(result)
+        print(json.dumps(result, indent=2))
         return
 
     # export reads local scan state only — no API keys needed, so skip load_config()

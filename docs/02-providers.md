@@ -41,6 +41,40 @@ OpenAI-compatible endpoint with DeepSeek models.
 - Base URL: `https://api.deepseek.com`
 - Good default: `deepseek-v4-flash`
 - Optional fallback chain: `deepseek_fallback_models`
+- If you set `DEEPSEEK_API_KEY` to a comma-separated list, autopilot tries each key
+  in order before failing the provider.
+
+## Mistral
+
+OpenAI-compatible endpoint with Mistral models.
+
+```json
+"llm_provider": "mistral",
+"mistral_api_key": "sk-...",
+"mistral_model": "mistral-large-latest"
+```
+
+- Base URL: `https://api.mistral.ai/v1`
+- Good default: `mistral-large-latest`
+- Optional fallback chain: `mistral_fallback_models`
+- `MISTRAL_API_KEY` can contain a comma-separated list of keys; they are tried in
+  order.
+
+## Google / Gemini
+
+OpenAI-compatible endpoint for Gemini models.
+
+```json
+"llm_provider": "google",
+"google_api_key": "AIza...",
+"google_model": "gemini-2.5-flash"
+```
+
+- Base URL: `https://generativelanguage.googleapis.com/v1beta/openai/`
+- Good default: `gemini-2.5-flash`
+- Optional fallback chain: `google_fallback_models`
+- `GOOGLE_KEY` or `GEMINI_API_KEY` can contain a comma-separated list of keys;
+  they are tried in order.
 
 ## Hugging Face Inference Providers
 

@@ -8,11 +8,39 @@
     "location": "European Union",
     "limit": 100,
     "skipEasyApply": true,
-    "experienceLevel": ["3", "4", "5"],
-    "contractType": ["F", "C"],
-    "remote": ["2", "3"],
-    "keywords": ["Node.js", "NestJS", "Express", "TypeScript", "JavaScript", "PHP", "Laravel", "React", "Angular"],
-    "excludeKeywords": ["Python", "Go", "Golang", "Django", "Flask", "Java", "Kotlin"],
+    "experienceLevel": [
+      "3",
+      "4",
+      "5"
+    ],
+    "contractType": [
+      "F",
+      "C"
+    ],
+    "remote": [
+      "2",
+      "3"
+    ],
+    "keywords": [
+      "Node.js",
+      "NestJS",
+      "Express",
+      "TypeScript",
+      "JavaScript",
+      "PHP",
+      "Laravel",
+      "React",
+      "Angular"
+    ],
+    "excludeKeywords": [
+      "Python",
+      "Go",
+      "Golang",
+      "Django",
+      "Flask",
+      "Java",
+      "Kotlin"
+    ],
     "datePosted": "r54000",
     "maxApplicants": 20,
     "maxAgeHours": 15,
@@ -111,5 +139,27 @@
     "relocation_note": "",
     "min_score": 60,
     "top_n": 5
+  },
+  "jobspy": {
+    "queries": [
+      {
+        "query": "senior backend engineer",
+        "location": "United Kingdom",
+        "country": "UK",
+        "limit": 20
+      },
+      {
+        "query": "full stack developer",
+        "location": "Netherlands",
+        "country": "Netherlands",
+        "limit": 20
+      },
+      {
+        "query": "backend engineer",
+        "location": "United States",
+        "country": "USA",
+        "limit": 20
+      }
+    ]
   }
 }

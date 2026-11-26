@@ -1,21 +1,21 @@
 /* Hallmark · token sheet · theme: studied-DNA (Efferd / shadcn reference) · genre: modern-minimal */
 :root {
-  --color-paper: #fafafa;
+  --color-paper: #f7f6f1;
   --color-paper-2: #ffffff;
-  --color-paper-3: #f4f4f5;
-  --color-ink: #060606;
-  --color-ink-2: #404040;
-  --color-muted: #737373;
-  --color-rule: #dedede;
-  --color-rule-strong: #bebebe;
-  --color-accent: #171717;
-  --color-accent-ink: #fafafa;
+  --color-paper-3: #edeee8;
+  --color-ink: #172b29;
+  --color-ink-2: #334a46;
+  --color-muted: #536c66;
+  --color-rule: #d7dfd9;
+  --color-rule-strong: #a7b9b0;
+  --color-accent: #155e54;
+  --color-accent-ink: #f7f6f1;
   --color-accent-soft: #eeeeee;
-  --color-focus: #737373;
-  --color-success: #009767;
+  --color-focus: #536c66;
+  --color-success: #08785c;
   --color-warning: #dd7400;
   --color-error: #e40014;
-  --color-signal: #f05100;
+  --color-signal: #b8592b;
   --color-linkedin: #3080ff;
   --color-linkedin-strong: #155dfc;
   --color-accent-hover: #303030;
