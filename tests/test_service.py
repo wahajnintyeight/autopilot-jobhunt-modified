@@ -1,5 +1,7 @@
 """Service scheduler wiring."""
 
+import pytest
+
 from job_hunt import service
 
 
@@ -32,3 +34,31 @@ def test_build_scheduler_uses_cron_tasks():
     assert jobs["apify_10h"].args[0].action == "apify_scan"
     assert jobs["midday_export"].args[0].action == "export"
     assert jobs["midday_export"].args[0].args == {"min_score": 70, "days": 7}
+
+
+def test_jobspy_schedule_only_when_explicitly_configured():
+    scheduler = service.build_scheduler({"service": {"schedules": [{"name": "jobspy", "action": "jobspy_scan", "cron": "0 3 * * *"}]}})
+    assert scheduler.get_job("jobspy").args[0].action == "jobspy_scan"
+    assert not any(job.args[0].action == "jobspy_scan" for job in service.build_scheduler({"service": {}}).get_jobs())
+
+
+def test_scheduled_failed_scan_is_reported_as_error():
+    with pytest.raises(RuntimeError, match="scan errors"):
+        service._run_with_lock("careers", lambda: False)
+    assert service._RUN_LOCK.acquire(blocking=False)
+    service._RUN_LOCK.release()
+
+
+@pytest.mark.parametrize(("action", "target"), [
+    ("jobspy_scan", "job_hunt.jobspy_discovery.run_jobspy_scan"),
+    ("public_feeds_scan", "job_hunt.public_feed_scan.run_public_feeds"),
+    ("openings_scan", "job_hunt.openings_discovery.run_openings_scan"),
+])
+def test_opt_in_schedule_dispatches_and_reports_failure(monkeypatch, action, target):
+    calls = []
+    monkeypatch.setattr(service, "load_config", lambda **kwargs: {"loaded": True})
+    monkeypatch.setattr(target, lambda config: calls.append(config) or False)
+    task = service.ScheduledTask(name="test", action=action, cron="0 3 * * *")
+    with pytest.raises(RuntimeError, match="scan errors"):
+        service._execute(task)
+    assert calls == [{"loaded": True}]

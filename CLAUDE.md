@@ -75,7 +75,7 @@ See [SETUP.md §7](SETUP.md#step-7--register-with-claude-code-mcp) for the full 
 
 Quick reference:
 ```bash
-claude mcp add autopilot-jobhunt \
+claude mcp add autopilot \
   --env TINYFISH_API_KEY=your_key \
   --env OPENROUTER_API_KEY=your_key \
   -- python -m job_hunt.mcp_server

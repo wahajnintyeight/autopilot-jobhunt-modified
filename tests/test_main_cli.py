@@ -1,5 +1,7 @@
 """CLI dispatch + export/config helpers. No API keys, no network."""
 import json
+import re
+from pathlib import Path
 
 import pytest
 
@@ -8,6 +10,13 @@ from job_hunt import main
 
 def _argv(monkeypatch, *args):
     monkeypatch.setattr("sys.argv", ["autopilot", *args])
+
+
+def test_packaged_dashboard_has_its_referenced_assets():
+    dashboard = Path(__file__).resolve().parents[1] / "job_hunt/data/dashboard"
+    index = (dashboard / "index.html").read_text(encoding="utf-8")
+    assets = re.findall(r'(?:src|href)="(/assets/[^"]+)"', index)
+    assert assets and all((dashboard / asset.lstrip("/")).is_file() for asset in assets)
 
 
 def test_help_exits_zero(monkeypatch, capsys):
@@ -36,12 +45,28 @@ def test_scan_dispatch(monkeypatch):
 
 
 def test_apify_dispatch(monkeypatch):
-    monkeypatch.setattr(main, "load_config", lambda: {"c": 1})
+    monkeypatch.setattr(main, "load_config", lambda **kwargs: {"c": 1})
     ran = {}
     monkeypatch.setattr("job_hunt.scanner.run_apify_scan", lambda cfg: ran.update(cfg=cfg))
     _argv(monkeypatch, "apify")
     main.main()
     assert ran["cfg"] == {"c": 1}
+
+
+@pytest.mark.parametrize(("command", "function"), [
+    ("scan", "job_hunt.scanner.run_scan"),
+    ("apify", "job_hunt.scanner.run_apify_scan"),
+    ("jobspy", "job_hunt.jobspy_discovery.run_jobspy_scan"),
+    ("feeds", "job_hunt.public_feed_scan.run_public_feeds"),
+    ("openings", "job_hunt.openings_discovery.run_openings_scan"),
+])
+def test_incomplete_scan_exits_with_error(monkeypatch, command, function):
+    monkeypatch.setattr(main, "load_config", lambda **kwargs: {})
+    monkeypatch.setattr(main, "load_companies", lambda: [])
+    monkeypatch.setattr(function, lambda *args: False)
+    _argv(monkeypatch, command)
+    with pytest.raises(SystemExit, match="Scan incomplete"):
+        main.main()
 
 
 def test_service_dispatch(monkeypatch):
@@ -211,3 +236,12 @@ def test_init_project_scaffolds(tmp_path, monkeypatch, capsys):
     # idempotent — second run skips without error
     main.init_project()
     assert "already exists" in capsys.readouterr().out
+
+
+def test_new_discovery_config_does_not_require_tinyfish(tmp_path, monkeypatch, clean_env):
+    import json
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "config.json").write_text(json.dumps({"tinyfish_api_key": "YOUR_TINYFISH_API_KEY", "candidate": {}}))
+    assert main.load_config(require_tinyfish=False)["candidate"] == {}
+    with pytest.raises(SystemExit):
+        main.load_config()

@@ -3,25 +3,29 @@ from __future__ import annotations
 
 import argparse
 import ipaddress
-import importlib.util
 import json
 import mimetypes
 import os
 import re
 import subprocess
 import tempfile
+import threading
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
+from job_hunt.scanner_storage import ScanBusy, exclusive_scan
 
 ROOT = Path.cwd()
 STATE_DIR = ROOT / "state"
 LOG_FILE = ROOT / "scan.log"
 STATIC_DIR = ROOT / "ui" / "dist"
+if not STATIC_DIR.exists():
+    STATIC_DIR = Path(__file__).parent / "data" / "dashboard"
 CONFIG_FILE = ROOT / "config.json"
 COMPANIES_FILE = ROOT / "companies.json"
+_COMPANIES_LOCK = threading.Lock()
 
 _LOG_RE = re.compile(r"^\[(?P<timestamp>[^]]+)\]\s+(?P<level>\w+)\s+(?P<message>.*)$")
 _START_RE = re.compile(r"Starting (?P<task>[\w-]+)")
@@ -43,11 +47,13 @@ def _read_json(filename: str, default):
         return default
 
 
-def _read_project_json(path: Path, default):
+def _read_checked_json(path: Path, default):
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (FileNotFoundError, OSError, json.JSONDecodeError):
-        return default
+        return json.loads(path.read_text(encoding="utf-8")), ""
+    except FileNotFoundError:
+        return default, ""
+    except (OSError, json.JSONDecodeError) as exc:
+        return default, f"Cannot read {path.name}: {exc}"
 
 
 def _parse_timestamp(value: str) -> str:
@@ -249,25 +255,34 @@ def _service_state() -> str:
 
 def _job_for_ui(job: dict) -> dict:
     content = str(job.get("content") or job.get("snippet") or "")
+    def evidence_list(key):
+        value = job.get(key)
+        return value if isinstance(value, list) and all(isinstance(item, str) for item in value) else []
+
+    def evidence_text(key):
+        value = job.get(key)
+        return value if isinstance(value, str) else ""
+
     return {
         "url": job.get("url", ""),
+        "source_url": job.get("source_url") or "",
+        "apply_url": job.get("apply_url") or job.get("url", ""),
         "title": job.get("extracted_title") or job.get("title") or "Untitled role",
         "company": job.get("company") or "Unknown company",
         "location": job.get("location") or "Location not listed",
         "region": job.get("region") or "",
         "score": job.get("score"),
         "source": job.get("source") or ("linkedin" if "linkedin.com" in str(job.get("url")) else "careers"),
-        "scan_date": job.get("scan_date") or job.get("discovered_at") or "",
+        "scan_date": job.get("scan_date") or "",
         "reason": job.get("reason") or "",
         "stack": job.get("stack") or "",
         "worth_applying": job.get("worth_applying"),
+        "evaluation_status": job.get("evaluation_status") or "",
         "content": content[:1200],
-        "posted_at": job.get("date_posted") or job.get("posted_at") or "",
-        "work_arrangement": job.get("work_arrangement") or "",
-        "employer_region_evidence": job.get("employer_region_evidence") or "",
-        "remote_eligibility_evidence": job.get("remote_eligibility_evidence") or "",
-        "sponsorship_evidence": job.get("sponsorship_evidence") or "",
-        "work_authorization_evidence": job.get("work_authorization_evidence") or "",
+        "location_evidence": evidence_list("location_evidence"),
+        "timezone_evidence": evidence_list("timezone_evidence"),
+        "sponsorship_evidence": evidence_text("sponsorship_evidence"),
+        "employer_region_evidence": evidence_text("employer_region_evidence"),
     }
 
 
@@ -297,6 +312,11 @@ def _company_for_ui(company: dict, history: list) -> dict:
 
 
 def _add_company(payload: dict) -> dict:
+    with _COMPANIES_LOCK:
+        return _add_company_locked(payload)
+
+
+def _add_company_locked(payload: dict) -> dict:
     if not isinstance(payload, dict):
         raise ValueError("Request body must be an object")
 
@@ -331,7 +351,11 @@ def _add_company(payload: dict) -> dict:
         "region": region or "Unclassified",
     }
 
-    companies = _read_project_json(COMPANIES_FILE, [])
+    original = COMPANIES_FILE.read_text(encoding="utf-8") if COMPANIES_FILE.exists() else None
+    try:
+        companies = json.loads(original) if original is not None else []
+    except json.JSONDecodeError as exc:
+        raise ValueError("companies.json is invalid; existing file preserved") from exc
     if not isinstance(companies, list):
         raise ValueError("companies.json is not a list")
     normalized_url = careers_url.rstrip("/").casefold()
@@ -350,8 +374,11 @@ def _add_company(payload: dict) -> dict:
         ) as temporary:
             temporary.write(serialized)
             temporary_path = temporary.name
+        current = COMPANIES_FILE.read_text(encoding="utf-8") if COMPANIES_FILE.exists() else None
+        if current != original:
+            raise ValueError("Watchlist changed during review; reload and try again")
         os.replace(temporary_path, COMPANIES_FILE)
-    except OSError:
+    except (OSError, ValueError):
         if "temporary_path" in locals():
             try:
                 os.unlink(temporary_path)
@@ -361,17 +388,74 @@ def _add_company(payload: dict) -> dict:
     return _company_for_ui(company, [])
 
 
+def _tinyfish_key() -> str:
+    from job_hunt.main import load_config
+    from job_hunt.scanner import _is_configured_secret
+    try:
+        key = load_config(require_tinyfish=False).get("tinyfish_api_key")
+    except SystemExit as exc:
+        raise ValueError("Configure TinyFish before searching or checking careers pages") from exc
+    if not _is_configured_secret(key):
+        raise ValueError("Configure TinyFish before searching or checking careers pages")
+    return key
+
+
+def _find_candidate_pages(payload: dict) -> dict:
+    from tinyfish import TinyFish
+
+    from job_hunt.company_candidates import candidate_name
+    from job_hunt.scanner import _unwrap_redirect_url
+
+    name = candidate_name(str(payload.get("id") or ""))
+    response = TinyFish(api_key=_tinyfish_key()).search.query(f'"{name}" careers jobs', language="en")
+    if getattr(response, "errors", None) or not hasattr(response, "results"):
+        raise ValueError("Careers search failed")
+    urls = []
+    for result in response.results:
+        url = _unwrap_redirect_url(getattr(result, "url", ""))
+        if url.startswith("https://") and url not in urls:
+            urls.append(url)
+    return {"name": name, "urls": urls[:10]}
+
+
+@exclusive_scan
+def _verify_candidate(payload: dict) -> dict:
+    from tinyfish import TinyFish
+
+    from job_hunt.company_candidates import verify_candidate
+    from job_hunt.scanner import _blocked_response, _fetch_with_ratelimit
+
+    def fetch_page(url):
+        response = _fetch_with_ratelimit(TinyFish(api_key=_tinyfish_key()), [url], format="markdown")
+        if not response or getattr(response, "errors", None) or not response.results:
+            raise ValueError("Careers page could not be fetched")
+        result = response.results[0]
+        text = getattr(result, "text", "") or ""
+        if not text or _blocked_response(text):
+            raise ValueError("Careers page was blocked or empty")
+        return getattr(result, "title", "") or "", text
+
+    return verify_candidate(str(payload.get("id") or ""), str(payload.get("url") or "").strip(), fetch_page)
+
+
+@exclusive_scan
+def _approve_candidate(payload: dict) -> dict:
+    from job_hunt.company_candidates import verified_candidate
+    candidate = verified_candidate(str(payload.get("id") or ""))
+    location = candidate.get("employer_location") or {}
+    return _add_company({"name": candidate["name"], "careers_url": candidate["verification"]["url"],
+                         "location": location.get("value") or "Location not specified", "region": "Unclassified"})
+
+
 def _history_analytics(history: list) -> dict:
     jobs = [job for job in history if isinstance(job, dict)]
     scores = [job.get("score") for job in jobs if isinstance(job.get("score"), (int, float))]
-    source_counts = {"linkedin": 0, "careers": 0, "jobspy": 0, "other": 0}
+    source_counts = {"linkedin": 0, "careers": 0, "other": 0}
     company_counts: dict[str, int] = {}
     location_counts: dict[str, int] = {}
     for job in jobs:
         raw_source = job.get("source") or "careers"
-        source = ("jobspy" if str(raw_source).startswith("jobspy_") else
-                  "linkedin" if raw_source in {"linkedin", "apify_linkedin"} else
-                  "careers" if raw_source == "careers" else "other")
+        source = "linkedin" if raw_source in {"linkedin", "apify_linkedin"} else ("careers" if raw_source == "careers" else "other")
         source_counts[source] += 1
         company = str(job.get("company") or "Unknown company")
         location = str(job.get("location") or "Location not listed")
@@ -388,8 +472,8 @@ def _history_analytics(history: list) -> dict:
         "total": len(jobs),
         "scored": len(scores),
         "average_score": round(sum(scores) / len(scores)) if scores else None,
-        "high_score": sum(score >= 80 for score in scores),
-        "target_score": sum(score >= 60 for score in scores),
+        "high_score": sum(isinstance(job.get("score"), (int, float)) and job["score"] >= 80 and job.get("worth_applying") is not False for job in jobs),
+        "target_score": sum(isinstance(job.get("score"), (int, float)) and job["score"] >= 60 and job.get("worth_applying") is not False for job in jobs),
         "sources": source_counts,
         "score_buckets": [
             {"label": "80+", "count": sum(score >= 80 for score in scores)},
@@ -435,14 +519,36 @@ def _scan_runs(entries: list[dict]) -> list[dict]:
 
 
 def build_dashboard() -> dict:
+    from job_hunt.scanner_storage import purge_himalayas
+    storage_errors = []
+    try:
+        exclusive_scan(purge_himalayas)(STATE_DIR / "last_scan.json", STATE_DIR / "job_history.json")
+    except ScanBusy:
+        pass
+    except (ValueError, OSError) as exc:
+        storage_errors.append(str(exc))
     last_scan = _read_json("last_scan.json", [])
     history = _read_json("job_history.json", [])
-    discovery = _read_json("discovery.json", {})
-    if not isinstance(discovery, dict):
-        discovery = {}
-    seen = _read_json("seen_jobs.json", {})
-    config = _read_project_json(CONFIG_FILE, {})
-    companies = _read_project_json(COMPANIES_FILE, [])
+    from job_hunt.public_feeds import displayable
+    if isinstance(last_scan, list):
+        last_scan = [job for job in last_scan if isinstance(job, dict) and displayable(job)]
+    if isinstance(history, list):
+        history = [job for job in history if isinstance(job, dict) and displayable(job)]
+    seen, seen_error = _read_checked_json(STATE_DIR / "seen_jobs.json", {})
+    if seen_error:
+        storage_errors.append(seen_error)
+    if not isinstance(seen, dict):
+        seen = {}
+        storage_errors.append("Invalid seen_jobs.json")
+    config, config_error = _read_checked_json(CONFIG_FILE, {})
+    companies, companies_error = _read_checked_json(COMPANIES_FILE, [])
+    storage_errors.extend(error for error in (config_error, companies_error) if error)
+    if not isinstance(config, dict):
+        config = {}
+        storage_errors.append("Invalid config.json")
+    if not isinstance(companies, list):
+        companies = []
+        storage_errors.append("Invalid companies.json")
     entries = _log_entries()
     task_states = _task_states(entries)
     scan = _scan_snapshot(entries, task_states)
@@ -478,8 +584,26 @@ def build_dashboard() -> dict:
                 "top_matches": int(careers_match.group("top")),
             }
 
+    from job_hunt.company_candidates import list_candidates
+    try:
+        candidates = list_candidates(companies if isinstance(companies, list) else [])
+    except (ValueError, OSError) as exc:
+        candidates = []
+        storage_errors.append(str(exc))
+    outcomes, outcome_error = _read_checked_json(STATE_DIR / "source_status.json", [])
+    if outcome_error:
+        storage_errors.append(outcome_error)
+    if not isinstance(outcomes, list):
+        outcomes = []
+        storage_errors.append("Invalid source status file")
+    elif any(not isinstance(item, dict) for item in outcomes):
+        outcomes = [item for item in outcomes if isinstance(item, dict)]
+        storage_errors.append("Invalid entry in source status file")
+    outcomes.extend({"source": "local state", "status": "failed", "detail": error} for error in storage_errors)
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),
+        "candidates": candidates,
+        "source_outcomes": outcomes,
         "service": {"state": _service_state(), "tasks": list(task_states.values())},
         "scan": scan,
         "profile": _ui_profile(config),
@@ -493,15 +617,6 @@ def build_dashboard() -> dict:
         "latest": {"apify": latest_apify, "careers": latest_careers},
         "analytics": _history_analytics(history) if isinstance(history, list) else _history_analytics([]),
         "runs": _scan_runs(entries),
-        "source_availability": {
-            "jobspy_installed": importlib.util.find_spec("jobspy") is not None,
-            "apify_enabled": bool(config.get("apify_linkedin", {}).get("enabled")),
-        },
-        "discovery": {
-            "jobs": [_job_for_ui(job) for job in discovery.get("jobs", []) if isinstance(job, dict)],
-            "candidates": [candidate for candidate in discovery.get("candidates", []) if isinstance(candidate, dict)],
-            "sources": [source for source in discovery.get("sources", []) if isinstance(source, dict)],
-        },
         "companies": [_company_for_ui(company, history if isinstance(history, list) else []) for company in companies if isinstance(company, dict)],
         "events": recent_events,
         "new_jobs": [_job_for_ui(job) for job in last_scan] if isinstance(last_scan, list) else [],
@@ -548,7 +663,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         path = unquote(urlparse(self.path).path)
-        if path != "/api/companies":
+        if path not in {"/api/companies", "/api/candidates/find", "/api/candidates/verify", "/api/candidates/approve"}:
             self._send_json({"error": "Not found"}, 404)
             return
 
@@ -561,7 +676,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if length <= 0 or length > 16_384:
                 raise ValueError("Request body is missing or too large")
             payload = json.loads(self.rfile.read(length).decode("utf-8"))
-            company = _add_company(payload)
+            if path == "/api/candidates/find":
+                company = _find_candidate_pages(payload)
+            elif path == "/api/candidates/verify":
+                company = _verify_candidate(payload)
+            elif path == "/api/candidates/approve":
+                company = _approve_candidate(payload)
+            else:
+                company = _add_company(payload)
         except json.JSONDecodeError:
             self._send_json({"error": "Request body must be valid JSON"}, 400)
             return
@@ -571,8 +693,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
         except ValueError as error:
             self._send_json({"error": str(error)}, 400)
             return
-        except OSError:
-            self._send_json({"error": "Could not update companies.json"}, 500)
+        except ScanBusy as error:
+            self._send_json({"error": str(error)}, 409)
+            return
+        except (OSError, RuntimeError):
+            self._send_json({"error": "Could not complete the request"}, 500)
             return
         self._send_json({"company": company}, 201)
 

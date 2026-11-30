@@ -25,11 +25,13 @@ def tool_scan(config_path: str = "config.json", companies_path: str = "companies
     try:
         config = load_config()
         companies = load_companies()
-        run_scan(config, companies)
+        completed = run_scan(config, companies)
+        if completed is False:
+            return "Scan incomplete. Check source status and logs; saved results may be from an earlier scan."
         last_scan = Path("state/last_scan.json")
         if last_scan.exists():
             jobs = json.loads(last_scan.read_text())
-            scored = [j for j in jobs if j.get("score")]
+            scored = [j for j in jobs if j.get("score") is not None]
             return f"Scan complete. {len(jobs)} jobs found, {len(scored)} scored."
         return "Scan complete. No results file written."
     finally:

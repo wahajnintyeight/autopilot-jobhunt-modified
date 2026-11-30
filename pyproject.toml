@@ -30,8 +30,9 @@ dependencies = [
 
 [project.optional-dependencies]
 mcp = ["mcp>=1.9,<2"]
-jobspy = ["python-jobspy>=1.1.80"]
 claude = ["anthropic>=0.30.0"]
+apify = ["apify-client>=1.8.1"]
+jobspy = ["python-jobspy>=1.5,<2"]
 dev = ["pytest>=8.0", "pytest-cov>=4.0", "ruff>=0.4", "mypy>=1.8", "mcp>=1.9,<2"]
 
 [project.scripts]

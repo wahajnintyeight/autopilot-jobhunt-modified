@@ -1,8 +1,8 @@
 """
-MCP server for autopilot-jobs.
+MCP server for autopilot.
 
 Register with Claude Code (one command):
-  claude mcp add autopilot-jobs \\
+  claude mcp add autopilot \\
     --env TINYFISH_API_KEY=your_key \\
     --env OPENROUTER_API_KEY=your_key \\
     --env TELEGRAM_TOKEN=your_token \\
@@ -20,7 +20,7 @@ try:
     from mcp.types import ToolAnnotations
 except ImportError:
     raise ImportError(
-        "MCP SDK not installed. Run: pip install 'autopilot-jobs[mcp]'\n"
+        "MCP SDK not installed. Run: pip install 'autopilot-jobhunt[mcp]'\n"
         "Or: pip install mcp"
     )
 
@@ -28,7 +28,7 @@ from pydantic import Field
 
 from job_hunt.tools import tool_draft, tool_export, tool_scan
 
-mcp = FastMCP("autopilot-jobs")
+mcp = FastMCP("autopilot")
 
 
 @mcp.tool(annotations=ToolAnnotations(title="Research jobs with public MCP sources",
@@ -108,7 +108,7 @@ def draft_application(
         title="Export jobs to CSV",
         readOnlyHint=False,
         destructiveHint=False,
-        idempotentHint=True,
+        idempotentHint=False,
         openWorldHint=False,
     )
 )

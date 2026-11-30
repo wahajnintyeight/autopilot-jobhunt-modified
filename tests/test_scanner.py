@@ -1,6 +1,7 @@
 """Scanner pipeline — TinyFish + LLM mocked, filesystem in tmp_path."""
 import json
 import types
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -123,8 +124,7 @@ def test_score_jobs_parses_and_filters(monkeypatch):
         {"job_number": 1, "score": 90, "title": "Backend Engineer", "english_working_language": True,
          "other_language_required": False, "worth_applying": True,
          "stack": "Python", "reason": "great"},
-        {"job_number": 2, "score": 20, "title": "Frontend", "worth_applying": False},
-    ])
+            ])
     monkeypatch.setattr(scanner, "chat_with_llm", lambda *a, **k: "noise " + raw + " tail")
     out = scanner.score_jobs(jobs, "resume", {"candidate": {"min_score": 55}})
     assert len(out) == 1 and out[0]["score"] == 90 and out[0]["extracted_title"] == "Backend Engineer"
@@ -153,7 +153,8 @@ def test_score_jobs_rejects_non_english_or_required_additional_language(monkeypa
 
     out = scanner.score_jobs(jobs, "resume", {"candidate": {"included_titles": ["backend engineer"]}})
 
-    assert [job["url"] for job in out] == ["u3"]
+    assert {job["url"] for job in out} == {"u1", "u2", "u3"}
+    assert [job["url"] for job in out if job["worth_applying"]] == ["u3"]
 
 
 def test_score_jobs_filters_senior_ml_java_kotlin_and_locations_before_llm(monkeypatch):
@@ -201,7 +202,8 @@ def test_score_jobs_filters_senior_ml_java_kotlin_and_locations_before_llm(monke
 
 def test_score_jobs_no_json(monkeypatch):
     monkeypatch.setattr(scanner, "chat_with_llm", lambda *a, **k: "sorry no json")
-    assert scanner.score_jobs([{"company": "A", "location": "L", "title": "T", "url": "u"}], "r", {}) == []
+    with pytest.raises(ValueError, match="Scoring error"):
+        scanner.score_jobs([{"company": "A", "location": "L", "title": "Backend Engineer", "url": "u"}], "r", {})
 
 
 def test_score_jobs_llm_raises(monkeypatch):
@@ -209,7 +211,8 @@ def test_score_jobs_llm_raises(monkeypatch):
         raise RuntimeError("llm down")
 
     monkeypatch.setattr(scanner, "chat_with_llm", boom)
-    assert scanner.score_jobs([{"company": "A", "location": "L", "title": "T", "url": "u"}], "r", {}) == []
+    with pytest.raises(ValueError, match="Scoring error"):
+        scanner.score_jobs([{"company": "A", "location": "L", "title": "Backend Engineer", "url": "u"}], "r", {})
 
 
 # --- discover / fetch (fake TinyFish) -----------------------------------------
@@ -336,16 +339,15 @@ def test_fetch_apify_linkedin_jobs(monkeypatch):
                  "companyName": "Acme", "location": "EU", "description": "Build APIs"},
                 {"id": "old-id", "jobUrl": "https://linkedin.com/jobs/view/old", "title": "Old",
                  "companyName": "Acme"},
-                {"id": "url-seen", "jobUrl": "seen", "title": "URL Seen", "companyName": "Acme"},
-                {"title": "Missing URL"},
-            ])
+                {"id": "url-seen", "jobUrl": "https://linkedin.com/jobs/view/seen", "title": "URL Seen", "companyName": "Acme"},
+            ], total=3, offset=0)
 
     class FakeActor:
         def call(self, run_input=None, logger="default"):
             assert run_input["limit"] == 2
             assert run_input["skipJobId"] == ["config-id", "old-id"]
             assert logger is None
-            return {"defaultDatasetId": "ds1"}
+            return {"defaultDatasetId": "ds1", "status": "SUCCEEDED"}
 
     class FakeClient:
         def __init__(self, token):
@@ -364,7 +366,7 @@ def test_fetch_apify_linkedin_jobs(monkeypatch):
         "apify_api_token": "apify-real",
         "apify_linkedin": {"enabled": True, "limit": 2, "skipJobId": ["config-id"]},
     }
-    out = scanner.fetch_apify_linkedin_jobs(cfg, {"seen"}, {"old-id"})
+    out = scanner.fetch_apify_linkedin_jobs(cfg, {"https://linkedin.com/jobs/view/seen"}, {"old-id"})
     assert len(out) == 1
     assert out[0]["title"] == "Backend Engineer"
     assert out[0]["linkedin_id"] == "new-id"
@@ -376,11 +378,11 @@ def test_fetch_apify_linkedin_jobs_accepts_run_object(monkeypatch):
             return types.SimpleNamespace(items=[
                 {"id": "new-id", "url": "https://linkedin.com/jobs/view/1",
                  "title": "Backend Engineer", "companyName": "Acme"},
-            ])
+            ], total=1, offset=0)
 
     class FakeActor:
-        def call(self, run_input=None):
-            return types.SimpleNamespace(default_dataset_id="ds1")
+        def call(self, run_input=None, logger=None):
+            return types.SimpleNamespace(default_dataset_id="ds1", status="SUCCEEDED")
 
     class FakeClient:
         def __init__(self, token):
@@ -456,15 +458,15 @@ def test_apify_keyword_filters_exclude_go_and_require_keywords():
 def test_apify_freshness_and_applicant_limits():
     cfg = {"maxApplicants": 20, "maxAgeHours": 15}
     assert scanner._matches_apify_freshness_and_applicant_limits(
-        {"applicationsCount": "19 applicants", "postedDate": "2026-07-12T00:00:00.000Z"},
+        {"applicationsCount": "19 applicants", "postedDate": datetime.now(UTC).isoformat()},
         cfg,
     )
     assert not scanner._matches_apify_freshness_and_applicant_limits(
-        {"applicationsCount": "20 applicants", "postedDate": "2026-07-12T00:00:00.000Z"},
+        {"applicationsCount": "20 applicants", "postedDate": datetime.now(UTC).isoformat()},
         cfg,
     )
     assert not scanner._matches_apify_freshness_and_applicant_limits(
-        {"applicationsCount": "10 applicants", "postedDate": "2026-07-10T00:00:00.000Z"},
+        {"applicationsCount": "10 applicants", "postedDate": (datetime.now(UTC) - timedelta(days=2)).isoformat()},
         cfg,
     )
 
@@ -493,7 +495,7 @@ def scan_setup(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "resume.md").write_text("Senior ML engineer, 10 YOE.")
     monkeypatch.setattr(scanner, "TinyFish", lambda **_: object())
-    monkeypatch.setattr(scanner, "discover_job_urls", lambda tf, co, seen: [
+    monkeypatch.setattr(scanner, "discover_job_urls", lambda tf, co, seen, config: [
         {"url": "https://x.co/jobs/1", "title": "MLE", "company": co["name"],
          "location": co["location"], "region": co["region"]}])
     monkeypatch.setattr(scanner, "fetch_job_details", lambda tf, jobs: jobs)
@@ -580,3 +582,320 @@ def test_run_scan_does_not_run_apify(scan_setup, monkeypatch):
 
     saved = json.loads(scanner.LAST_SCAN_FILE.read_text())
     assert {j["company"] for j in saved} == {"Acme"}
+
+@pytest.mark.parametrize("source", ["company", "apify"])
+def test_failed_scoring_preserves_prior_results_and_retries(source, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "resume.md").write_text("resume")
+    prior = {"url": "https://old.example/jobs/old", "title": "Old", "company": "Old", "location": "Remote", "score": 88}
+    scanner.LAST_SCAN_FILE.parent.mkdir()
+    scanner.LAST_SCAN_FILE.write_text(json.dumps([prior]))
+    scanner.JOB_HISTORY_FILE.write_text(json.dumps([prior]))
+    job = {"url": "https://new.example/jobs/new", "linkedin_id": "new-id", "title": "Backend Engineer", "company": "New", "location": "Remote", "region": "Remote"}
+    monkeypatch.setattr(scanner, "TinyFish", lambda **kwargs: object())
+    monkeypatch.setattr(scanner, "discover_job_urls", lambda tf, company, seen, config: [] if job["url"] in seen else [job.copy()])
+    monkeypatch.setattr(scanner, "fetch_job_details", lambda tf, jobs: jobs)
+    monkeypatch.setattr(scanner, "fetch_apify_linkedin_jobs", lambda cfg, seen, ids: [] if job["url"] in seen else [job.copy()])
+    monkeypatch.setattr(scanner, "score_jobs", lambda *args: (_ for _ in ()).throw(RuntimeError("offline")))
+    messages = []
+    monkeypatch.setattr(scanner, "send_telegram", lambda token, chat, msg: messages.append(msg) or True)
+    cfg = {"tinyfish_api_key": "key", "candidate": {"resume_path": "resume.md"}, "telegram": {"token": "token", "chat_id": "chat"}}
+    cfg["apify_linkedin"] = {"enabled": True}
+    companies = [{"name": "New", "location": "Remote", "region": "Remote", "search_domain": "new.example"}]
+    def run():
+        return scanner.run_scan(cfg, companies) if source == "company" else scanner.run_apify_scan(cfg)
+    run()
+    assert {j["url"] for j in json.loads(scanner.LAST_SCAN_FILE.read_text())} == {prior["url"], job["url"]}
+    assert {j["url"] for j in json.loads(scanner.JOB_HISTORY_FILE.read_text())} == {prior["url"], job["url"]}
+    assert job["url"] not in scanner.load_state()["seen_urls"]
+    statuses = json.loads((scanner.STATE_FILE.parent / "source_status.json").read_text())
+    assert any(item["source"] == "scoring" and item["status"] == "failed" for item in statuses)
+    assert "new-id" not in scanner.load_state()["seen_apify_job_ids"]
+    assert not any("No new matches" in msg for msg in messages)
+    monkeypatch.setattr(scanner, "score_jobs", lambda jobs, resume, config: [{**jobs[0], "score": 90}])
+    run()
+    assert job["url"] in scanner.load_state()["seen_urls"]
+    assert json.loads(scanner.LAST_SCAN_FILE.read_text())[0]["score"] == 90
+    history = json.loads(scanner.JOB_HISTORY_FILE.read_text())
+    assert next(item for item in history if item["url"] == job["url"])["score"] == 90
+
+
+def test_discovery_failure_preserves_results_and_suppresses_empty_notification(scan_setup, monkeypatch):
+    cfg, companies = scan_setup
+    prior = [{"url": "old", "title": "Old", "company": "Old", "location": "Remote"}]
+    scanner.LAST_SCAN_FILE.parent.mkdir()
+    scanner.LAST_SCAN_FILE.write_text(json.dumps(prior))
+    scanner.JOB_HISTORY_FILE.write_text(json.dumps(prior))
+    monkeypatch.setattr(scanner, "discover_job_urls", lambda *args: (_ for _ in ()).throw(RuntimeError("blocked")))
+    messages = []
+    cfg["telegram"] = {"token": "token", "chat_id": "chat"}
+    monkeypatch.setattr(scanner, "send_telegram", lambda token, chat, msg: messages.append(msg) or True)
+    scanner.run_scan(cfg, companies)
+    assert json.loads(scanner.LAST_SCAN_FILE.read_text()) == prior
+    assert json.loads(scanner.JOB_HISTORY_FILE.read_text()) == prior
+    assert messages and not any("No new matches" in msg for msg in messages)
+
+
+def test_blocked_careers_page_is_not_an_empty_search(monkeypatch):
+    tf = _fake_tf(contents={"https://x.co/careers": "Access denied: verify you are human"})
+    company = {"name": "Acme", "careers_url": "https://x.co/careers", "search_domain": "x.co", "location": "Remote", "region": "Remote"}
+    with pytest.raises(RuntimeError, match="blocked"):
+        scanner.discover_job_urls(tf, company, set(), {})
+
+
+def test_incomplete_scoring_response_is_retryable(monkeypatch):
+    job = {"url": "u", "company": "Acme", "location": "Remote", "title": "Backend Engineer"}
+    monkeypatch.setattr(scanner, "chat_with_llm", lambda *args, **kwargs: '[{"job_number": 1, "score": 90}]')
+    with pytest.raises(ValueError, match="missing fields"):
+        scanner.score_jobs([job], "resume", {})
+
+
+def test_storage_failure_does_not_mark_jobs_seen(scan_setup, monkeypatch):
+    cfg, companies = scan_setup
+    monkeypatch.setattr(scanner, "save_results", lambda *args: (_ for _ in ()).throw(OSError("disk full")))
+    with pytest.raises(OSError, match="disk full"):
+        scanner.run_scan(cfg, companies)
+    assert not scanner.STATE_FILE.exists()
+
+
+def test_job_detail_failure_saves_unscored_job_for_retry(scan_setup, monkeypatch):
+    cfg, companies = scan_setup
+    monkeypatch.setattr(scanner, "fetch_job_details", lambda *args: (_ for _ in ()).throw(RuntimeError("blocked")))
+    scanner.run_scan(cfg, companies)
+    job = json.loads(scanner.LAST_SCAN_FILE.read_text())[0]
+    assert job["url"] == "https://x.co/jobs/1"
+    assert job["url"] not in scanner.load_state()["seen_urls"]
+    assert json.loads(scanner.JOB_HISTORY_FILE.read_text())[0]["url"] == job["url"]
+
+
+def test_disabled_apify_does_not_report_no_matches(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "resume.md").write_text("resume")
+    messages = []
+    monkeypatch.setattr(scanner, "send_telegram", lambda *args: messages.append(args))
+    scanner.run_apify_scan({"candidate": {"resume_path": "resume.md"}, "telegram": {"token": "token", "chat_id": "chat"}})
+    assert not messages
+    assert json.loads((tmp_path / "state/source_status.json").read_text())[0]["status"] == "disabled"
+
+
+def test_source_outcomes_record_success_and_failure(scan_setup, monkeypatch):
+    cfg, companies = scan_setup
+    scanner.run_scan(cfg, companies)
+    source = next(item for item in json.loads((scanner.STATE_FILE.parent / "source_status.json").read_text()) if item["source"] == "tinyfish" and item.get("query") == "Acme")
+    assert (source["source"], source["query"], source["status"], source["count"]) == ("tinyfish", "Acme", "success", 1)
+    monkeypatch.setattr(scanner, "discover_job_urls", lambda *args: (_ for _ in ()).throw(RuntimeError("blocked")))
+    scanner.run_scan(cfg, companies)
+    source = next(item for item in json.loads((scanner.STATE_FILE.parent / "source_status.json").read_text()) if item["source"] == "tinyfish" and item.get("query") == "Acme")
+    assert source["status"] == "failed" and "blocked" in source["detail"]
+
+
+def test_search_error_response_is_not_empty_result():
+    tf = _fake_tf()
+    tf.search.query = lambda *args, **kwargs: types.SimpleNamespace(results=[], errors=["blocked"])
+    company = {"name": "Acme", "search_domain": "x.co", "location": "Remote", "region": "Unknown"}
+    with pytest.raises(RuntimeError, match="Search failed"):
+        scanner.discover_job_urls(tf, company, set(), {})
+
+
+def test_csv_exports_do_not_overwrite_earlier_scan(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    first = scanner._export_to_csv([{"url": "first", "company": "First"}], "first")
+    second = scanner._export_to_csv([{"url": "second", "company": "Second"}], "second")
+    assert first != second
+    assert "First" in first.read_text() and "Second" in second.read_text()
+
+
+def test_partial_discovery_failure_saves_found_job_without_marking_seen(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "resume.md").write_text("resume")
+    tf = _fake_tf(links=["https://x.co/jobs/backend-engineer"])
+    tf.search.query = lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("search unavailable"))
+    monkeypatch.setattr(scanner, "TinyFish", lambda **kwargs: tf)
+    cfg = {"tinyfish_api_key": "key", "candidate": {"resume_path": "resume.md"}}
+    companies = [{"name": "Acme", "careers_url": "https://x.co/careers", "search_domain": "x.co", "location": "Remote", "region": "Unknown"}]
+    scanner.run_scan(cfg, companies)
+    jobs = json.loads(scanner.LAST_SCAN_FILE.read_text())
+    assert [job["url"] for job in jobs] == ["https://x.co/jobs/backend-engineer"]
+    assert json.loads(scanner.JOB_HISTORY_FILE.read_text()) == jobs
+    assert jobs[0]["url"] not in scanner.load_state()["seen_urls"]
+
+
+def test_telegram_escapes_external_content_and_links():
+    job = {"company": "Acme & Co", "title": "Backend <Engineer>", "location": "Remote", "url": "https://example.com/jobs/1?a=1&b=2", "source": "Example & Co", "source_url": "https://example.com/role?a=1&b=2"}
+    message = scanner.format_telegram_message([job], "today")
+    assert "Acme &amp; Co" in message and "Backend &lt;Engineer&gt;" in message
+    assert "?a=1&amp;b=2" in message and "Example &amp; Co" in message
+
+
+def test_tinyfish_client_failure_records_status_without_overwriting_results(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    scanner.LAST_SCAN_FILE.parent.mkdir()
+    scanner.LAST_SCAN_FILE.write_text('[{"url": "previous"}]')
+    monkeypatch.setattr(scanner, "TinyFish", lambda **kwargs: (_ for _ in ()).throw(RuntimeError("bad key")))
+    scanner.run_scan({"tinyfish_api_key": "bad"}, [])
+    assert json.loads(scanner.LAST_SCAN_FILE.read_text()) == [{"url": "previous"}]
+    assert json.loads((scanner.STATE_FILE.parent / "source_status.json").read_text())[0]["status"] == "failed"
+
+
+def test_scoring_failure_preserves_successful_batches_and_retries_only_failed(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    jobs = [{"url": f"https://x.example/jobs/{i}", "title": "Backend Engineer", "company": "Acme", "location": "Remote"} for i in range(11)]
+    def score(batch, resume, config):
+        if len(batch) == 1:
+            raise RuntimeError("quota")
+        return [{**job, "score": 90} for job in batch]
+    monkeypatch.setattr(scanner, "score_jobs", score)
+    seen, errors = set(), []
+    result = scanner._score_and_publish_jobs(jobs, "resume", {}, source_label="Acme", seen_urls=seen, errors=errors)
+    assert len(result) == 11 and sum("score" in job for job in result) == 10
+    assert seen == {job["url"] for job in jobs[:10]}
+    assert errors and jobs[-1]["url"] not in seen
+
+
+def test_company_scan_retries_saved_job_missing_from_current_search(scan_setup, monkeypatch):
+    cfg, companies = scan_setup
+    scanner.JOB_HISTORY_FILE.parent.mkdir()
+    pending = {"url": "https://x.co/jobs/pending", "title": "Backend Engineer", "company": "Acme", "location": "Remote", "region": "Unknown", "content": "Build APIs"}
+    scanner.JOB_HISTORY_FILE.write_text(json.dumps([pending]))
+    monkeypatch.setattr(scanner, "discover_job_urls", lambda *args: [])
+    monkeypatch.setattr(scanner, "score_jobs", lambda jobs, resume, config: [{**jobs[0], "score": 90}])
+    scanner.run_scan(cfg, companies)
+    assert json.loads(scanner.JOB_HISTORY_FILE.read_text())[0]["score"] == 90
+    assert pending["url"] in scanner.load_state()["seen_urls"]
+
+
+def test_apify_scan_retries_saved_job_when_source_is_empty(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "resume.md").write_text("resume")
+    scanner.JOB_HISTORY_FILE.parent.mkdir()
+    job = {"url": "https://linkedin.com/jobs/view/1", "linkedin_id": "1", "source": "apify_linkedin", "title": "Backend Engineer", "company": "Acme", "location": "Remote", "content": "Build APIs"}
+    scanner.JOB_HISTORY_FILE.write_text(json.dumps([job]))
+    monkeypatch.setattr(scanner, "fetch_apify_linkedin_jobs", lambda *args: [])
+    monkeypatch.setattr(scanner, "score_jobs", lambda jobs, resume, config: [{**jobs[0], "score": 90}])
+    scanner.run_apify_scan({"apify_linkedin": {"enabled": True}, "candidate": {"resume_path": "resume.md"}})
+    assert json.loads(scanner.JOB_HISTORY_FILE.read_text())[0]["score"] == 90
+    assert "1" in scanner.load_state()["seen_apify_job_ids"]
+
+
+def test_apify_missing_description_is_saved_for_retry(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "resume.md").write_text("resume")
+    job = {"url": "https://linkedin.com/jobs/view/1", "linkedin_id": "1", "source": "apify_linkedin", "title": "Backend Engineer", "company": "Acme", "location": "Remote", "snippet": "", "content": "Work type: Remote"}
+    monkeypatch.setattr(scanner, "fetch_apify_linkedin_jobs", lambda *args: [job])
+    monkeypatch.setattr(scanner, "score_jobs", lambda *args: (_ for _ in ()).throw(AssertionError("job without description scored")))
+    messages = []
+    monkeypatch.setattr(scanner, "send_telegram", lambda token, chat, msg: messages.append(msg) or True)
+    cfg = {"apify_linkedin": {"enabled": True}, "candidate": {"resume_path": "resume.md"}, "telegram": {"token": "token", "chat_id": "chat"}}
+    scanner.run_apify_scan(cfg)
+    assert job["url"] not in scanner.load_state()["seen_urls"]
+    assert json.loads(scanner.JOB_HISTORY_FILE.read_text())[0]["url"] == job["url"]
+    assert not any("No new matches" in msg for msg in messages)
+
+
+def test_score_jobs_accepts_fractional_numeric_scores(monkeypatch):
+    job = {"url": "u", "company": "Acme", "location": "Remote", "title": "Backend Engineer"}
+    monkeypatch.setattr(scanner, "chat_with_llm", lambda *args, **kwargs: json.dumps([{"job_number": 1, "score": 87.5, "title": "Backend Engineer", "english_working_language": True, "other_language_required": False, "worth_applying": True}]))
+    assert scanner.score_jobs([job], "resume", {})[0]["score"] == 87.5
+
+
+def test_ineligible_high_score_is_saved_but_not_notified(scan_setup, monkeypatch):
+    cfg, companies = scan_setup
+    cfg["telegram"] = {"token": "token", "chat_id": "chat"}
+    messages = []
+    monkeypatch.setattr(scanner, "send_telegram", lambda token, chat, msg: messages.append(msg) or True)
+    monkeypatch.setattr(scanner, "score_jobs", lambda jobs, resume, config: [{**jobs[0], "score": 95, "worth_applying": False}])
+    scanner.run_scan(cfg, companies)
+    saved = json.loads(scanner.JOB_HISTORY_FILE.read_text())
+    assert saved[0]["score"] == 95 and saved[0]["worth_applying"] is False
+    assert not any("95" in msg or "matches found" in msg for msg in messages)
+    assert any("No new matches" in msg for msg in messages)
+
+
+def test_scoring_retains_low_fit_result_with_its_score(monkeypatch):
+    job = {"url": "u", "company": "Acme", "location": "Remote", "title": "Backend Engineer"}
+    monkeypatch.setattr(scanner, "chat_with_llm", lambda *args, **kwargs: json.dumps([{"job_number": 1, "score": 35, "title": "Backend Engineer", "english_working_language": True, "other_language_required": False, "worth_applying": False}]))
+    result = scanner.score_jobs([job], "resume", {})
+    assert result[0]["score"] == 35 and result[0]["worth_applying"] is False
+
+
+def test_apify_failed_actor_with_dataset_is_not_empty_success(tmp_path, monkeypatch):
+    import sys
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "resume.md").write_text("resume")
+    scanner.LAST_SCAN_FILE.parent.mkdir()
+    prior = [{"url": "old", "company": "Old", "title": "Backend Engineer", "location": "Remote"}]
+    scanner.LAST_SCAN_FILE.write_text(json.dumps(prior))
+    class Client:
+        def __init__(self, token): pass
+        def actor(self, actor_id):
+            return types.SimpleNamespace(call=lambda **kwargs: {"status": "FAILED", "defaultDatasetId": "ds"})
+        def dataset(self, dataset_id):
+            raise AssertionError("failed actor dataset must not be used")
+    monkeypatch.setitem(sys.modules, "apify_client", types.SimpleNamespace(ApifyClient=Client))
+    messages = []
+    monkeypatch.setattr(scanner, "send_telegram", lambda token, chat, msg: messages.append(msg) or True)
+    cfg = {"apify_api_token": "real-token", "apify_linkedin": {"enabled": True}, "candidate": {"resume_path": "resume.md"}, "telegram": {"token": "token", "chat_id": "chat"}}
+    assert scanner.run_apify_scan(cfg) is False
+    assert json.loads(scanner.LAST_SCAN_FILE.read_text()) == prior
+    assert not any("No new matches" in msg for msg in messages)
+    assert next(item for item in json.loads((scanner.STATE_FILE.parent / "source_status.json").read_text()) if item["source"] == "apify_linkedin")["status"] == "failed"
+
+
+def test_apify_malformed_records_preserve_valid_partial_jobs(tmp_path, monkeypatch):
+    import sys
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "resume.md").write_text("resume")
+    rows = [{"url": "https://linkedin.com/jobs/view/1", "title": "Backend Engineer", "company": "Acme", "description": "Build APIs"}, {"title": "missing URL"}]
+    class Client:
+        def __init__(self, token): pass
+        def actor(self, actor_id):
+            return types.SimpleNamespace(call=lambda **kwargs: {"status": "SUCCEEDED", "defaultDatasetId": "ds"})
+        def dataset(self, dataset_id):
+            return types.SimpleNamespace(list_items=lambda: types.SimpleNamespace(items=rows, total=len(rows), offset=0))
+    monkeypatch.setitem(sys.modules, "apify_client", types.SimpleNamespace(ApifyClient=Client))
+    monkeypatch.setattr(scanner, "score_jobs", lambda jobs, resume, config: [{**jobs[0], "score": 90}])
+    cfg = {"apify_api_token": "real-token", "apify_linkedin": {"enabled": True}, "candidate": {"resume_path": "resume.md"}}
+    assert scanner.run_apify_scan(cfg) is False
+    assert json.loads(scanner.JOB_HISTORY_FILE.read_text())[0]["score"] == 90
+    assert next(item for item in json.loads((scanner.STATE_FILE.parent / "source_status.json").read_text()) if item["source"] == "apify_linkedin")["status"] == "uncertain"
+
+
+def test_apify_rejects_non_web_listing_and_unsafe_application_url():
+    assert scanner._normalize_apify_job({"url": "javascript:alert(1)", "title": "Backend Engineer"}) is None
+    job = scanner._normalize_apify_job({"url": "https://linkedin.com/jobs/view/1", "applyUrl": "javascript:alert(1)", "title": "Backend Engineer"})
+    assert job["apply_url"] == ""
+
+
+def test_tinyfish_empty_page_with_positive_total_is_incomplete():
+    tf = _fake_tf()
+    tf.search.query = lambda *args, **kwargs: types.SimpleNamespace(results=[], total_results=10)
+    company = {"name": "Acme", "search_domain": "x.co", "location": "Remote", "region": "Unknown"}
+    with pytest.raises(RuntimeError, match="incomplete response"):
+        scanner.discover_job_urls(tf, company, set(), {})
+
+
+def test_apify_partial_page_is_uncertain_and_preserves_returned_jobs(tmp_path, monkeypatch):
+    import sys
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "resume.md").write_text("resume")
+    rows = [{"url": "https://linkedin.com/jobs/view/1", "title": "Backend Engineer", "company": "Acme", "description": "Build APIs"}]
+    class Client:
+        def __init__(self, token): pass
+        def actor(self, actor_id):
+            return types.SimpleNamespace(call=lambda **kwargs: {"status": "SUCCEEDED", "defaultDatasetId": "ds"})
+        def dataset(self, dataset_id):
+            return types.SimpleNamespace(list_items=lambda: types.SimpleNamespace(items=rows, total=2, offset=0))
+    monkeypatch.setitem(sys.modules, "apify_client", types.SimpleNamespace(ApifyClient=Client))
+    monkeypatch.setattr(scanner, "score_jobs", lambda jobs, resume, config: [{**jobs[0], "score": 90}])
+    cfg = {"apify_api_token": "real-token", "apify_linkedin": {"enabled": True}, "candidate": {"resume_path": "resume.md"}}
+    assert scanner.run_apify_scan(cfg) is False
+    assert json.loads(scanner.JOB_HISTORY_FILE.read_text())[0]["score"] == 90
+    assert next(item for item in json.loads((scanner.STATE_FILE.parent / "source_status.json").read_text()) if item["source"] == "apify_linkedin")["status"] == "uncertain"
+
+
+def test_himalayas_application_link_is_not_unwrapped():
+    apply = "https://himalayas.app/url?q=https%3A%2F%2Fexample.com%2Fapply"
+    job = {"company": "Acme", "title": "Backend Engineer", "location": "Remote", "url": "https://himalayas.app/jobs/1", "source": "himalayas", "source_url": "https://himalayas.app/jobs/1", "apply_url": apply}
+    assert scanner._application_url(job) == apply
+    assert apply.replace("&", "&amp;") in scanner.format_telegram_message([job], "today")
+    assert apply in scanner.format_discord_message([job], "today")

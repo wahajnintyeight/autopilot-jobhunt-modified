@@ -19,7 +19,7 @@ def scan_env(tmp_path, monkeypatch):
     # Stub the whole discovery/fetch/score pipeline so the test is deterministic
     # and makes no network or LLM calls.
     monkeypatch.setattr(scanner, "TinyFish", lambda **_: object())
-    monkeypatch.setattr(scanner, "discover_job_urls", lambda tf, co, seen: [
+    monkeypatch.setattr(scanner, "discover_job_urls", lambda tf, co, seen, config: [
         {"url": "https://x.co/jobs/1", "title": "ML Engineer",
          "company": co["name"], "location": co["location"], "region": co["region"]},
     ])
@@ -94,7 +94,7 @@ def test_discord_notifies_after_each_company_scores(tmp_path, monkeypatch):
 
     monkeypatch.setattr(scanner, "TinyFish", lambda **_: object())
 
-    def discover(tf, company, seen):
+    def discover(tf, company, seen, config):
         events.append(f"discover:{company['name']}")
         return [
             {"url": f"https://x.co/{company['name']}", "title": "Engineer",

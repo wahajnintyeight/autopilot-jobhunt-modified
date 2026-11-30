@@ -18,7 +18,7 @@ def test_tool_scan_reports_counts(tmp_path, monkeypatch):
 
     monkeypatch.setattr(tools, "run_scan", fake_run)
     out = tools.tool_scan(config_path=str(tmp_path / "config.json"))
-    assert "3 jobs found, 1 scored" in out
+    assert "3 jobs found, 2 scored" in out
 
 
 def test_tool_scan_no_results(tmp_path, monkeypatch):
@@ -61,3 +61,15 @@ def test_mcp_server_tools_delegate(monkeypatch):
     assert mcp_server.scan_jobs() == "scanned"
     assert mcp_server.draft_application("#1") == "drafted #1"
     assert mcp_server.export_jobs(50, 3) == "exported 50/3"
+
+
+def test_tool_scan_reports_incomplete_instead_of_stale_counts(tmp_path, monkeypatch):
+    monkeypatch.setattr(tools, "load_config", lambda: {})
+    monkeypatch.setattr(tools, "load_companies", lambda: [])
+    def failed_scan(config, companies):
+        Path("state").mkdir(exist_ok=True)
+        Path("state/last_scan.json").write_text(json.dumps([{"score": 90}]))
+        return False
+    monkeypatch.setattr(tools, "run_scan", failed_scan)
+    result = tools.tool_scan(config_path=str(tmp_path / "config.json"))
+    assert "incomplete" in result.lower() and "earlier scan" in result

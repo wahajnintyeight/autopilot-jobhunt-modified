@@ -12,11 +12,11 @@ the user read the results, and pick which roles to draft. You never apply or sub
 
 ## Preconditions
 
-- The `autopilot-jobs` MCP server must be connected, with `config.json` and
+- The `autopilot` MCP server must be connected, with `config.json` and
   `companies.json` present in the working directory. If it is not connected, tell the
   user to add it:
   ```
-  claude mcp add autopilot-jobs -- python -m job_hunt.mcp_server
+  claude mcp add autopilot -- python -m job_hunt.mcp_server
   ```
   (run from the cloned repo root; keys come from `config.json` / `.env`.)
 

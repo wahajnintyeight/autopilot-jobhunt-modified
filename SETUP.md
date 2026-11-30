@@ -368,7 +368,7 @@ Copy this path — you'll need it in 7c.
 **Option A: one command (then manually add `cwd` in 7c)**
 
 ```bash
-claude mcp add autopilot-jobhunt \
+claude mcp add autopilot \
   --env TINYFISH_API_KEY=sk-tinyfish-your-key \
   --env OPENROUTER_API_KEY=sk-or-v1-your-key \
   --env TELEGRAM_TOKEN=your_token \
@@ -391,7 +391,7 @@ Open `~/.claude.json` (create it if it doesn't exist) and add the block below un
 ```json
 {
   "mcpServers": {
-    "autopilot-jobhunt": {
+    "autopilot": {
       "command": "python",
       "args": ["-m", "job_hunt.mcp_server"],
       "cwd": "/Users/yourname/autopilot-jobhunt",
@@ -410,10 +410,10 @@ Open `~/.claude.json` (create it if it doesn't exist) and add the block below un
 
 ### 7c — Set the working directory (required for Option A)
 
-If you used `claude mcp add` (Option A), open `~/.claude.json` and find the `autopilot-jobhunt` entry. Add the `"cwd"` field pointing to your repo path from Step 7a:
+If you used `claude mcp add` (Option A), open `~/.claude.json` and find the `autopilot` entry. Add the `"cwd"` field pointing to your repo path from Step 7a:
 
 ```json
-"autopilot-jobhunt": {
+"autopilot": {
   "command": "python",
   "args": ["-m", "job_hunt.mcp_server"],
   "cwd": "/Users/yourname/autopilot-jobhunt",   // ← add this line
@@ -429,7 +429,7 @@ If you used `claude mcp add` (Option A), open `~/.claude.json` and find the `aut
 claude mcp list
 ```
 
-✅ **Expected:** `autopilot-jobhunt` appears in the list.
+✅ **Expected:** `autopilot` appears in the list.
 
 If it doesn't appear, open a new terminal and try again — Claude Code picks up config changes on restart.
 
@@ -439,7 +439,7 @@ If it doesn't appear, open a new terminal and try again — Claude Code picks up
 
 Start a Claude Code session and say:
 
-> "List the tools available from autopilot-jobhunt"
+> "List the tools available from autopilot"
 
 Claude should respond with: `scan_jobs`, `draft_application`, `export_jobs`.
 

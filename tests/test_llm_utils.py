@@ -69,7 +69,7 @@ def test_fallback_all_models_fail(monkeypatch):
     def create(**k):
         raise RuntimeError("boom")
 
-    with pytest.raises(RuntimeError, match="All LLM models failed"):
+    with pytest.raises(RuntimeError, match="All openrouter models failed"):
         llm_utils.chat_with_fallback(_client(create), {}, [{"role": "user", "content": "x"}])
 
 
@@ -216,6 +216,12 @@ def test_claude_cli_nonzero_exit(monkeypatch):
     monkeypatch.setattr(subprocess, "run",
                         lambda *a, **k: types.SimpleNamespace(returncode=2, stdout="", stderr="nope"))
     with pytest.raises(RuntimeError, match="exited 2"):
+        llm_utils._chat_with_claude_cli({}, [{"role": "user", "content": "x"}], 0.1, 100)
+
+
+def test_claude_cli_reports_json_error_when_stderr_is_empty(monkeypatch):
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: types.SimpleNamespace(returncode=1, stdout='{"result":"Login expired"}', stderr=""))
+    with pytest.raises(RuntimeError, match="Login expired"):
         llm_utils._chat_with_claude_cli({}, [{"role": "user", "content": "x"}], 0.1, 100)
 
 

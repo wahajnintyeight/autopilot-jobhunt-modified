@@ -52,27 +52,28 @@ def _load_tasks(config: dict) -> list[ScheduledTask]:
     return tasks or _default_tasks()
 
 
-def _run_with_lock(name: str, fn: Callable[[], None]) -> None:
+def _run_with_lock(name: str, fn: Callable[[], object]) -> None:
     if not _RUN_LOCK.acquire(blocking=False):
         logger.warning("Skip %s: another job is still running", name)
         return
     try:
         logger.info("Starting %s", name)
-        fn()
+        if fn() is False:
+            raise RuntimeError(f"{name} completed with scan errors")
         logger.info("Finished %s", name)
     finally:
         _RUN_LOCK.release()
 
 
-def _scan_task() -> None:
+def _scan_task() -> bool:
     config = load_config()
     companies = load_companies()
-    run_scan(config, companies)
+    return run_scan(config, companies)
 
 
-def _apify_scan_task() -> None:
-    config = load_config()
-    run_apify_scan(config)
+def _apify_scan_task() -> bool:
+    config = load_config(require_tinyfish=False)
+    return run_apify_scan(config)
 
 
 def _export_task(min_score: int = 0, days: int = 0) -> None:
@@ -94,6 +95,18 @@ def _execute(task: ScheduledTask) -> None:
     if task.action == "apify_scan":
         _run_with_lock(task.name, _apify_scan_task)
         return
+    if task.action == "jobspy_scan":
+        from job_hunt.jobspy_discovery import run_jobspy_scan
+        _run_with_lock(task.name, lambda: run_jobspy_scan(load_config(require_tinyfish=False)))
+        return
+    if task.action == "public_feeds_scan":
+        from job_hunt.public_feed_scan import run_public_feeds
+        _run_with_lock(task.name, lambda: run_public_feeds(load_config(require_tinyfish=False)))
+        return
+    if task.action == "openings_scan":
+        from job_hunt.openings_discovery import run_openings_scan
+        _run_with_lock(task.name, lambda: run_openings_scan(load_config(require_tinyfish=False)))
+        return
     if task.action == "export":
         args = task.args or {}
         min_score = int(args.get("min_score", 0))
@@ -113,7 +126,7 @@ def _log_scheduler_event(event) -> None:
 
 
 def build_scheduler(config: dict | None = None) -> BackgroundScheduler:
-    config = config or load_config()
+    config = config if config is not None else load_config(require_tinyfish=False)
     service_cfg = config.get("service", {})
     timezone_name = service_cfg.get("timezone")
     tz = ZoneInfo(timezone_name) if timezone_name else None
@@ -140,7 +153,7 @@ def build_scheduler(config: dict | None = None) -> BackgroundScheduler:
 
 
 def run_service() -> None:
-    config = load_config()
+    config = load_config(require_tinyfish=False)
     scheduler = build_scheduler(config)
     scheduler.start()
     logger.info("Service started with %d job(s)", len(scheduler.get_jobs()))

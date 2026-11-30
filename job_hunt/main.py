@@ -10,6 +10,9 @@ Usage:
   autopilot export --days 7   — export jobs from last 7 days (requires scan history)
   autopilot export --days 7 --min 60  — combine filters
   autopilot apify            — run the Apify LinkedIn scrape + scoring pipeline
+  autopilot jobspy           — run configured JobSpy sources
+  autopilot feeds            — run configured public feeds
+  autopilot openings         — query configured OpeningsMCP sources
   autopilot ui               — serve the local read-only monitoring dashboard
   autopilot mcp               — run the MCP server over stdio (for Claude Code)
 """
@@ -21,6 +24,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from dotenv import load_dotenv
+
+from job_hunt.scanner_storage import exclusive_scan
 
 _PLACEHOLDERS = {
     "YOUR_TINYFISH_API_KEY", "your_tinyfish_api_key_here",
@@ -47,7 +52,7 @@ def _use_env(val: str | None) -> bool:
     return not _is_placeholder(val)
 
 
-def load_config() -> dict:
+def load_config(*, require_tinyfish: bool = True) -> dict:
     load_dotenv(dotenv_path=Path(".env"), override=True)
     p = Path("config.json")
     if not p.exists():
@@ -102,7 +107,7 @@ def load_config() -> dict:
         config["discord"]["webhook_url"] = discord_webhook
 
     tinyfish_key = config.get("tinyfish_api_key", "")
-    if not tinyfish_key or _is_placeholder(tinyfish_key):
+    if require_tinyfish and (not tinyfish_key or _is_placeholder(tinyfish_key)):
         sys.exit(
             "TINYFISH_API_KEY not set.\n"
             "Add it to your .env file: TINYFISH_API_KEY=sk-tinyfish-...\n"
@@ -158,7 +163,7 @@ def init_project() -> None:
             dest.write_text(data_pkg.joinpath(src_name).read_text(encoding="utf-8"), encoding="utf-8")
             print(f"✓ {label}")
 
-    _copy("companies.json", cwd / "companies.json", "companies.json created (280+ companies pre-loaded)")
+    _copy("companies.json", cwd / "companies.json", "companies.json created (companies pre-loaded)")
     _copy("config.example.json", cwd / "config.json", "config.json created — fill in your API keys and profile")
     _copy("env_example", cwd / ".env", ".env created — fill in your API keys")
 
@@ -180,7 +185,7 @@ JOB_HISTORY_FILE = Path("state/job_history.json")
 
 EXPORT_FIELDS = [
     "Company", "Role", "Location", "Application URL",
-    "Score (%)", "Stack", "Region", "Reason", "Worth Applying", "Scan Date",
+    "Score (%)", "Stack", "Region", "Reason", "Worth Applying", "Scan Date", "Source", "Source URL",
 ]
 
 
@@ -190,13 +195,14 @@ def _job_to_row(j: dict) -> dict:
         "Company": j.get("company", ""),
         "Role": j.get("extracted_title") or j.get("title", ""),
         "Location": j.get("location_remote") or j.get("location", ""),
-        "Application URL": j.get("url", ""),
+        "Application URL": j.get("apply_url") or j.get("url", ""),
         "Score (%)": j.get("score", ""),
         "Stack": j.get("stack", ""),
         "Region": j.get("region", ""),
         "Reason": j.get("reason", ""),
         "Worth Applying": "Yes" if worth else ("No" if worth is False else ""),
         "Scan Date": j.get("scan_date", ""),
+        "Source": j.get("source", ""), "Source URL": j.get("source_url", ""),
     }
 
 
@@ -219,7 +225,10 @@ def _parse_export_args(argv: list[str]) -> tuple[int, int]:
     return min_score, days
 
 
+@exclusive_scan
 def export_jobs(min_score: int = 0, days: int = 0) -> None:
+    from job_hunt.scanner_storage import purge_himalayas
+    purge_himalayas(LAST_SCAN_FILE, JOB_HISTORY_FILE)
     if days > 0:
         if not JOB_HISTORY_FILE.exists():
             sys.exit(
@@ -235,7 +244,8 @@ def export_jobs(min_score: int = 0, days: int = 0) -> None:
         jobs = json.loads(LAST_SCAN_FILE.read_text())
         source_label = "last scan"
 
-    filtered = [j for j in jobs if j.get("score", 0) >= min_score]
+    from job_hunt.public_feeds import displayable
+    filtered = [j for j in jobs if j.get("score", 0) >= min_score and j.get("source") != "himalayas" and displayable(j)]
 
     if not filtered:
         print(f"No jobs with score >= {min_score} in {source_label}")
@@ -246,7 +256,9 @@ def export_jobs(min_score: int = 0, days: int = 0) -> None:
     out_path = Path("output") / f"jobs_{date_str}{suffix}.csv"
     out_path.parent.mkdir(exist_ok=True)
 
-    with out_path.open("w", newline="", encoding="utf-8") as fh:
+    from job_hunt.scanner_storage import new_csv_file
+    out_path, csv_file = new_csv_file(out_path)
+    with csv_file as fh:
         writer = csv.DictWriter(fh, fieldnames=EXPORT_FIELDS)
         writer.writeheader()
         for j in filtered:
@@ -325,15 +337,32 @@ def main() -> None:
         export_jobs(min_score=min_score, days=days)
         return
 
-    config = load_config()
+    config = load_config(require_tinyfish=False) if cmd in {"apify", "jobspy", "feeds", "openings"} else load_config()
 
     if cmd == "scan":
         from job_hunt.scanner import run_scan
-        run_scan(config, load_companies())
+        if run_scan(config, load_companies()) is False:
+            sys.exit("Scan incomplete; check source status and logs.")
 
     elif cmd == "apify":
         from job_hunt.scanner import run_apify_scan
-        run_apify_scan(config)
+        if run_apify_scan(config) is False:
+            sys.exit("Scan incomplete; check source status and logs.")
+
+    elif cmd == "jobspy":
+        from job_hunt.jobspy_discovery import run_jobspy_scan
+        if run_jobspy_scan(config) is False:
+            sys.exit("Scan incomplete; check source status and logs.")
+
+    elif cmd == "feeds":
+        from job_hunt.public_feed_scan import run_public_feeds
+        if run_public_feeds(config) is False:
+            sys.exit("Scan incomplete; check source status and logs.")
+
+    elif cmd == "openings":
+        from job_hunt.openings_discovery import run_openings_scan
+        if run_openings_scan(config) is False:
+            sys.exit("Scan incomplete; check source status and logs.")
 
     elif cmd == "draft":
         if len(sys.argv) < 3:
@@ -342,7 +371,7 @@ def main() -> None:
         draft_application(config, sys.argv[2])
 
     else:
-        sys.exit(f"Unknown command: {cmd}\nUse: init | scan | apify | service | logs | ui | draft | export | mcp")
+        sys.exit(f"Unknown command: {cmd}\nUse: init | scan | apify | jobspy | feeds | openings | service | logs | ui | draft | export | mcp")
 
 
 if __name__ == "__main__":

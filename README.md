@@ -114,7 +114,7 @@ Mode 1: Standalone CLI (no Claude Code required)
 
 Mode 2: Claude Code MCP (control via natural language)
   pip install 'autopilot-jobhunt[mcp]'
-  claude mcp add autopilot-jobhunt ...
+  claude mcp add autopilot ...
   → "Scan for ML jobs" / "Draft application for job #2"
 ```
 
@@ -178,7 +178,7 @@ Step-by-step guides live in [`docs/`](docs/README.md):
 
 ## Claude Code / MCP integration
 
-Use autopilot-jobhunt as an MCP server inside **Claude Code** (CLI) or **Claude Desktop**.
+Register the MCP server as `autopilot` inside **Claude Code** (CLI) or **Claude Desktop**.
 
 ### Step 1: Install with MCP support
 
@@ -193,7 +193,7 @@ pip install -e '.[mcp]'
 **Option A — one command:**
 
 ```bash
-claude mcp add autopilot-jobhunt \
+claude mcp add autopilot \
   --env TINYFISH_API_KEY=your_key \
   --env APIFY_API_TOKEN=your_key \
   --env OPENROUTER_API_KEY=your_key \
@@ -207,7 +207,7 @@ claude mcp add autopilot-jobhunt \
 ```json
 {
   "mcpServers": {
-    "autopilot-jobhunt": {
+    "autopilot": {
       "command": "python",
       "args": ["-m", "job_hunt.mcp_server"],
       "cwd": "/absolute/path/to/autopilot-jobhunt",

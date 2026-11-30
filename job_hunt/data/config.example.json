@@ -1,4 +1,7 @@
 {
+  "jobspy": {"enabled": false, "sources": [], "search_terms": [], "location": "", "results_wanted": 20},
+  "public_feeds": {"enabled": false, "sources": []},
+  "openings_mcp": {"enabled": false, "url": "http://127.0.0.1:8080", "queries": []},
   "tinyfish_api_key": "YOUR_TINYFISH_API_KEY",
   "apify_api_token": "YOUR_APIFY_API_TOKEN",
   "apify_linkedin": {

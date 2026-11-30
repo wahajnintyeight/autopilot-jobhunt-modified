@@ -178,7 +178,14 @@ def _chat_with_claude_cli(config: dict, messages: list[dict], temperature: float
         raise RuntimeError("claude CLI timed out after 300s.")
 
     if result.returncode != 0:
-        raise RuntimeError(f"claude CLI exited {result.returncode}: {result.stderr.strip()}")
+        detail = result.stderr.strip()
+        if not detail:
+            try:
+                output = json.loads(result.stdout)
+                detail = str(output.get("result") or "") if isinstance(output, dict) else ""
+            except (json.JSONDecodeError, TypeError):
+                pass
+        raise RuntimeError(f"claude CLI exited {result.returncode}: {detail}")
 
     try:
         data = json.loads(result.stdout)
