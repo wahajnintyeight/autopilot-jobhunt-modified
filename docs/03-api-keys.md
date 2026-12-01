@@ -12,9 +12,10 @@ it**, whatever LLM provider you pick.
 2. Dashboard → **API Keys** → **Create key**.
 3. Copy the key (starts with `sk-tinyfish-…`).
 
-> Free-tier throughput is generous. The scanner auto-paces to ~5 searches/min and
-> ~25 URL fetches/min, so a full 130-company scan takes 30–90 min **by design** — not
-> because of a tight cap. See [04 — Companies & scanning](04-companies-and-scanning.md).
+> The scanner paces requests, but TinyFish also documents a free daily allowance of
+> 1,000 fetched URLs, resetting at 00:00 UTC. A 429 with reason
+> `free_allowance_exhausted` will not be fixed by short retries. Limits can vary by
+> account; see the [TinyFetch reference](https://docs.tinyfish.ai/tinyfetch/reference).
 
 ## OpenRouter (required unless using Claude CLI · free)
 

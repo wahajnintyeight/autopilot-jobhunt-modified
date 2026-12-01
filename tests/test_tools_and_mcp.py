@@ -61,3 +61,14 @@ def test_mcp_server_tools_delegate(monkeypatch):
     assert mcp_server.scan_jobs() == "scanned"
     assert mcp_server.draft_application("#1") == "drafted #1"
     assert mcp_server.export_jobs(50, 3) == "exported 50/3"
+
+
+def test_tool_scan_reports_incomplete_without_presenting_stale_results(tmp_path, monkeypatch):
+    monkeypatch.setattr(tools, 'load_config', lambda: {})
+    monkeypatch.setattr(tools, 'load_companies', lambda: [])
+    monkeypatch.setattr(tools, 'run_scan', lambda config, companies: False)
+    (tmp_path / 'state').mkdir()
+    (tmp_path / 'state' / 'last_scan.json').write_text('[{"score":99}]')
+    result = tools.tool_scan(config_path=str(tmp_path / 'config.json'))
+    assert 'incomplete' in result.lower()
+    assert '1 jobs found' not in result

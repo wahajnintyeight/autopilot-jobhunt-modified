@@ -25,7 +25,8 @@ def tool_scan(config_path: str = "config.json", companies_path: str = "companies
     try:
         config = load_config()
         companies = load_companies()
-        run_scan(config, companies)
+        if run_scan(config, companies) is False:
+            return "Scan incomplete. Previous results were preserved; check scan activity and provider limits."
         last_scan = Path("state/last_scan.json")
         if last_scan.exists():
             jobs = json.loads(last_scan.read_text())

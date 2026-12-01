@@ -42,10 +42,10 @@ job_hunt/
 ### TinyFish (job discovery)
 
 - **Search:** 5 requests/min — scanner auto-paces, sleeps between batches
-- **URL fetch:** 25 requests/min — auto-paced, no action needed
-- **Free tier:** completely free, no credit card, no daily cap
+- **URL fetch:** auto-paced. TinyFish documents a free daily allowance of 1,000 fetched URLs; account and organization limits can vary.
+- **Daily reset:** TinyFish documents a 00:00 UTC reset. A 429 can indicate `free_allowance_exhausted`, which short retries cannot fix.
 - **Scan duration:** 30–90 min for 130+ companies is normal — deliberate pacing, not a bug
-- **"No new jobs found":** TinyFish found no postings matching the query for that company today — not an error
+- **"No new jobs found":** valid only after a successful search; failed or incomplete source checks must be reported separately.
 
 ### OpenRouter (LLM scoring + drafting)
 

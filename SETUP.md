@@ -342,6 +342,17 @@ HuggingFace,Staff ML Engineer,Remote (EU),https://apply.workable.com/huggingface
 
 ## Step 7 — Register with Claude Code (MCP)
 
+### Hosted HTTP endpoint
+
+The deployment files also support Streamable HTTP at
+`https://autopilot-job-portal.theprojectphoenix.top/mcp`. The
+`autopilot-mcp` systemd service binds to localhost; Nginx terminates TLS and
+requires a bearer token. The host-specific Nginx include
+`/etc/nginx/autopilot-mcp-auth.conf` contains the token and must be created
+with restricted permissions before enabling the route. Do not commit it.
+Clients must send `Authorization: Bearer <token>` on MCP requests. Local
+stdio usage described below is unchanged.
+
 > [!IMPORTANT]
 > The MCP server reads `config.json` and `companies.json` from its **working directory**.
 > You must tell Claude Code where the repo lives by setting the `cwd` field.

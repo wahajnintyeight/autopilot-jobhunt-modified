@@ -25,3 +25,15 @@ def test_corrupt_state_is_not_overwritten(tmp_path):
     with pytest.raises(json.JSONDecodeError):
         save_jobspy_results({"jobs": []}, tmp_path, tmp_path / "missing.json")
     assert path.read_text() == "broken"
+
+
+def test_board_identifiers_deduplicate_tracking_urls(tmp_path):
+    results = {"jobs": [{"url": "https://www.linkedin.com/jobs/view/backend-engineer-12345/?trackingId=a", "company": "Acme"}, {"url": "https://linkedin.com/jobs/view/12345?trackingId=b", "company": "Acme"}], "sources": []}
+    save_jobspy_results(results, tmp_path, tmp_path / "absent.json")
+    assert len(json.loads((tmp_path / "discovery.json").read_text())["jobs"]) == 1
+
+
+def test_source_results_keep_each_query(tmp_path):
+    sources = [{"source": "indeed", "query": "backend", "location": "UK", "status": "failed"}, {"source": "indeed", "query": "php", "location": "UK", "status": "returned_results"}]
+    save_jobspy_results({"jobs": [], "sources": sources}, tmp_path, tmp_path / "absent.json")
+    assert len(json.loads((tmp_path / "discovery.json").read_text())["sources"]) == 2

@@ -1,0 +1,15 @@
+[Unit]
+Description=Autopilot job hunt MCP HTTP server
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/var/www/autopilot-jobhunt
+Environment=AUTOPILOT_MCP_HTTP=1
+ExecStart=/var/www/autopilot-jobhunt/venv/bin/python -m job_hunt.mcp_server
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -7,6 +7,9 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+from job_hunt.job_identity import job_identity
+from job_hunt.state_lock import state_lock
+
 
 def _read(path, default):
     try:
@@ -16,6 +19,11 @@ def _read(path, default):
 
 
 def save_jobspy_results(result: dict, state_dir: Path = Path("state"), companies_path: Path = Path("companies.json")) -> dict:
+    with state_lock(state_dir):
+        return _save_jobspy_results(result, state_dir, companies_path)
+
+
+def _save_jobspy_results(result: dict, state_dir: Path, companies_path: Path) -> dict:
     """Merge leads and latest source observations; never promote a name to a verified company."""
     state_dir.mkdir(parents=True, exist_ok=True)
     path = state_dir / "discovery.json"
@@ -27,15 +35,15 @@ def save_jobspy_results(result: dict, state_dir: Path = Path("state"), companies
     candidates = data.get("candidates", [])
     if not isinstance(jobs, list) or not isinstance(candidates, list):
         raise ValueError("Invalid discovery state; existing data was not replaced")
-    seen_urls = {item.get("url") for item in jobs if isinstance(item, dict)}
+    seen_urls = {job_identity(item.get("url", "")) for item in jobs if isinstance(item, dict)}
     by_name = {str(item.get("name", "")).strip().casefold(): item for item in candidates if isinstance(item, dict)}
     tracked = {str(item.get("name", "")).strip().casefold() for item in companies if isinstance(item, dict)}
     timestamp = datetime.now(timezone.utc).isoformat()
     for job in result.get("jobs", []):
         url = job.get("url")
-        if not url or url in seen_urls:
+        if not url or job_identity(url) in seen_urls:
             continue
-        seen_urls.add(url)
+        seen_urls.add(job_identity(url))
         item = dict(job, discovered_at=timestamp)
         jobs.append(item)
         name = str(job.get("company") or "").strip()
@@ -47,9 +55,10 @@ def save_jobspy_results(result: dict, state_dir: Path = Path("state"), companies
                          "employer_region_evidence": "", "verification": "not verified"}
             candidates.append(candidate)
             by_name[key] = candidate
-    latest = {item.get("source"): item for item in data.get("sources", []) if isinstance(item, dict)}
+    latest = {(item.get("source"), item.get("query", ""), item.get("location", ""), item.get("country", "")): item for item in data.get("sources", []) if isinstance(item, dict)}
     for source in result.get("sources", []):
-        latest[source.get("source")] = dict(source, checked_at=timestamp)
+        key = (source.get("source"), source.get("query", ""), source.get("location", ""), source.get("country", ""))
+        latest[key] = dict(source, checked_at=timestamp)
     data.update(jobs=jobs, candidates=candidates, sources=list(latest.values()))
     temporary = None
     try:

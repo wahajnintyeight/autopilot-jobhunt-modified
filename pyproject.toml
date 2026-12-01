@@ -21,6 +21,7 @@ classifiers = [
     "Topic :: Office/Business",
 ]
 dependencies = [
+    "filelock>=3.13,<4",
     "apscheduler>=3.10",
     "tinyfish>=0.2.5",
     "openai>=2.0.0",

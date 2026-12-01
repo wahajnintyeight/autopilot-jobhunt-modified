@@ -110,6 +110,7 @@ def _chat_openai_compatible(
         fallback_key=fallback_key,
         default_primary=default_primary,
         default_fallbacks=default_fallbacks,
+        provider_hint=primary_key.removesuffix("_model"),
         credential_hint=credential_hint,
     )
 
@@ -365,7 +366,13 @@ def chat_with_llm(
         return _chat_with_claude_cli(config, messages, temperature, max_tokens)
     if provider == "deepseek":
         failures: list[str] = []
-        for candidate in (_chat_with_deepseek, _chat_with_mistral, _chat_with_google, _chat_with_zai):
+        candidates = {"deepseek": _chat_with_deepseek, "mistral": _chat_with_mistral,
+                      "google": _chat_with_google, "zai": _chat_with_zai}
+        order = config.get("llm_provider_order", ["deepseek", "mistral", "google", "zai"])
+        if not isinstance(order, list) or not order or any(name not in candidates for name in order):
+            raise ValueError("llm_provider_order must be a nonempty list of supported provider names")
+        for name in order:
+            candidate = candidates[name]
             try:
                 return candidate(config, messages, temperature, max_tokens)
             except RuntimeError as e:
@@ -408,7 +415,7 @@ def chat_with_fallback(
     # Map provider -> the env var / config key that holds its API key, so the
     # final error message points at the right credential instead of always
     # blaming OpenRouter.
-    provider = (config.get("llm_provider") or provider_hint).lower()
+    provider = provider_hint.lower()
     credential_hint = credential_hint or {
         "openrouter": "OPENROUTER_API_KEY",
         "deepseek": "DEEPSEEK_API_KEY",

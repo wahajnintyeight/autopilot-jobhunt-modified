@@ -1,7 +1,9 @@
 import csv
 import json
+import os
 import random
 import re
+import tempfile
 import time
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
@@ -12,12 +14,33 @@ from tinyfish import RateLimitError, TinyFish
 from job_hunt.llm_utils import chat_with_llm
 from job_hunt.log import get_logger
 from job_hunt.notifier import send_discord, send_telegram
+from job_hunt.state_lock import exclusive_scan
 
 logger = get_logger()
 
 STATE_FILE = Path("state/seen_jobs.json")
 LAST_SCAN_FILE = Path("state/last_scan.json")
 JOB_HISTORY_FILE = Path("state/job_history.json")
+COMPANY_STATUS_FILE = Path("state/company_scan_status.json")
+
+
+class DailyAllowanceExhausted(RuntimeError):
+    """TinyFish reported that a daily free allowance is exhausted."""
+
+
+class IncompleteDiscovery(RuntimeError):
+    def __init__(self, jobs: list[dict]):
+        super().__init__("Company discovery incomplete; retry this source")
+        self.jobs = jobs
+
+
+def _daily_allowance_exhausted(error: RateLimitError) -> bool:
+    try:
+        body = error.response.json()
+        detail = body.get("error", body)
+        return isinstance(detail, dict) and (detail.get("details") or {}).get("reason") == "free_allowance_exhausted"
+    except (AttributeError, TypeError, ValueError):
+        return False
 
 JOB_URL_RE = re.compile(
     r"/(job|jobs|opening|openings|position|positions|vacancy|vacancies|role|roles|apply)"
@@ -110,7 +133,7 @@ Language policy:
 - A job is not worth applying to if English is explicitly not the working language or another language is explicitly required. Unknown is not a rejection.
 If included titles are provided, only jobs whose title clearly matches one of them should be worth applying.
 If excluded titles are provided, any job matching them should be worth applying=false.
-If excluded locations are provided, any job whose location mentions one of them should be worth applying=false.
+If excluded locations are provided, jobs in those locations should be worth applying=false, except explicitly configured remote-location exceptions. An exception does not verify employer location or eligibility.
 Otherwise set score low and worth_applying=false even if the description has some overlap.
 Set worth_applying=true only if score >= {min_score}.
 Include ALL jobs. Output ONLY the JSON array."""
@@ -144,6 +167,9 @@ def _build_candidate_profile(config: dict) -> str:
         lines.append("- Excluded titles: " + ", ".join(excluded_titles))
     if excluded_locations:
         lines.append("- Excluded locations: " + ", ".join(excluded_locations))
+    remote_exceptions = _normalize_terms(cand.get("remote_location_exceptions"))
+    if remote_exceptions:
+        lines.append("- Remote-location exceptions (eligibility still requires verification): " + ", ".join(remote_exceptions))
     return "\n".join(lines)
 
 
@@ -206,7 +232,9 @@ def _job_matches_candidate_filters(job: dict, config: dict) -> bool:
         return False
 
     excluded_locations = _candidate_excluded_locations(config)
-    if any(_term_in_text(term, location) for term in excluded_locations):
+    remote_exceptions = _normalize_terms(config.get("candidate", {}).get("remote_location_exceptions"))
+    remote = _term_in_text("remote", location) and not any(_term_in_text(term, location) for term in ("hybrid", "onsite", "on-site"))
+    if any(_term_in_text(term, location) and not (remote and any(term.casefold() == item.casefold() for item in remote_exceptions)) for term in excluded_locations):
         return False
 
     included_titles = _candidate_included_titles(config)
@@ -261,7 +289,57 @@ def load_state() -> dict:
 
 def save_state(state: dict) -> None:
     STATE_FILE.parent.mkdir(exist_ok=True)
-    STATE_FILE.write_text(json.dumps(state, indent=2))
+    _atomic_json(STATE_FILE, state)
+
+
+def _atomic_json(path: Path, value) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp_name = None
+    try:
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False) as out:
+            temp_name = out.name
+            json.dump(value, out, indent=2)
+        os.replace(temp_name, path)
+    finally:
+        if temp_name and os.path.exists(temp_name):
+            os.unlink(temp_name)
+
+
+def _append_history(jobs: list[dict]) -> None:
+    history = json.loads(JOB_HISTORY_FILE.read_text()) if JOB_HISTORY_FILE.exists() else []
+    if not isinstance(history, list):
+        raise ValueError("Invalid job history; existing file preserved")
+    seen = {item.get("url") for item in history if isinstance(item, dict)}
+    for job in jobs:
+        if job.get("url") and job["url"] not in seen:
+            history.append(job)
+            seen.add(job["url"])
+    _atomic_json(JOB_HISTORY_FILE, history)
+
+
+def _record_company_status(company: dict, status: str, *, count: int | None = None, stage: str = "") -> None:
+    """Record an observed outcome without exposing provider error details."""
+    key = str(company.get("careers_url") or company.get("search_domain") or "").strip().casefold().rstrip("/")
+    if not key:
+        return
+    try:
+        records = json.loads(COMPANY_STATUS_FILE.read_text()) if COMPANY_STATUS_FILE.exists() else {}
+        if not isinstance(records, dict):
+            raise ValueError("Company status file is not an object")
+        previous = records.get(key) if isinstance(records.get(key), dict) else {}
+        now = datetime.now(timezone.utc).isoformat()
+        record = {"status": status, "checked_at": now, "last_success": previous.get("last_success", ""),
+                  "last_error": previous.get("last_error", ""), "last_error_at": previous.get("last_error_at", ""),
+                  "new_jobs": count}
+        if status in {"success", "no_new_jobs"}:
+            record["last_success"] = now
+        else:
+            record["last_error"] = stage or "scan"
+            record["last_error_at"] = now
+        records[key] = record
+        _atomic_json(COMPANY_STATUS_FILE, records)
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        logger.error("Company status could not be saved: %s", type(exc).__name__)
 
 
 _FETCH_URL_DELAY = 2.5
@@ -496,14 +574,12 @@ def fetch_apify_linkedin_jobs(config: dict, seen_urls: set, seen_job_ids: set | 
 
     token = config.get("apify_api_token")
     if not _is_configured_secret(token):
-        logger.warning("Apify LinkedIn source enabled but APIFY_API_TOKEN is not configured")
-        return []
+        raise RuntimeError("Apify LinkedIn source enabled but API token is not configured")
 
     try:
         from apify_client import ApifyClient
     except ImportError:
-        logger.error("Apify LinkedIn source requires apify-client. Install dependencies from requirements.txt.")
-        return []
+        raise RuntimeError("Apify LinkedIn source requires apify-client")
 
     actor_id = apify_cfg.get("actor_id", "valig/linkedin-jobs-scraper")
     run_input = _apify_run_input(config, seen_job_ids)
@@ -521,16 +597,22 @@ def fetch_apify_linkedin_jobs(config: dict, seen_urls: set, seen_job_ids: set | 
         # Disable Apify's redirected log streaming here. The client spawns a background
         # thread for streamed logs by default, and that thread can emit noisy timeout
         # tracebacks even when the actor run itself succeeds.
-        run = client.actor(actor_id).call(run_input=run_input, logger=None)
+        timeout_seconds = int(apify_cfg.get("run_timeout_seconds", 900))
+        if not 60 <= timeout_seconds <= 3600:
+            raise ValueError("Apify run_timeout_seconds must be between 60 and 3600")
+        run = client.actor(actor_id).call(run_input=run_input, logger=None,
+                                          run_timeout=timedelta(seconds=timeout_seconds))
+        status = _value_from_mapping_or_object(run, "status")
+        if status and str(status).upper() != "SUCCEEDED":
+            raise RuntimeError(f"Apify actor ended with status {status}")
         dataset_id = _value_from_mapping_or_object(run, "defaultDatasetId", "default_dataset_id")
         if not dataset_id:
-            logger.warning("Apify LinkedIn run finished without a dataset id")
-            return []
+            raise RuntimeError("Apify LinkedIn run finished without a dataset id")
         dataset_items = client.dataset(dataset_id).list_items()
         items = _value_from_mapping_or_object(dataset_items, "items") or []
     except Exception as e:
-        logger.error(f"Apify LinkedIn fetch failed: {e}")
-        return []
+        logger.error("Apify fetch failed (%s): %s", type(e).__name__, str(e)[:300])
+        raise RuntimeError("Apify LinkedIn fetch failed") from e
 
     jobs: list[dict] = []
     seen_job_ids = seen_job_ids or set()
@@ -580,6 +662,15 @@ def _score_and_publish_jobs(
             errors.append(f"⚠️ Scoring failed for {source_label}: {score_err}")
         return []
 
+    for job in scored:
+        job["scan_date"] = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    try:
+        _append_history(scored)
+    except Exception as err:
+        logger.error("%s: history save failed: %s", source_label, err)
+        if errors is not None:
+            errors.append(f"⚠️ History save failed for {source_label}")
+        return []
     if seen_urls is not None:
         seen_urls.update(j["url"] for j in jobs if j.get("url"))
     if seen_apify_job_ids is not None:
@@ -617,7 +708,8 @@ def _score_and_publish_jobs(
     return scored
 
 
-def run_apify_scan(config: dict) -> None:
+@exclusive_scan
+def run_apify_scan(config: dict) -> bool:
     scan_start = time.time()
     logger.info("=== Apify LinkedIn scan started ===")
     logger.info("Candidate: %s", config.get("candidate", {}).get("name", "unknown"))
@@ -645,7 +737,14 @@ def run_apify_scan(config: dict) -> None:
     all_scored_jobs: list[dict] = []
     errors: list[str] = []
 
-    apify_jobs = fetch_apify_linkedin_jobs(config, seen_urls, seen_apify_job_ids)
+    try:
+        if not config.get("apify_linkedin", {}).get("enabled", False):
+            raise RuntimeError("Apify LinkedIn source is disabled")
+        apify_jobs = fetch_apify_linkedin_jobs(config, seen_urls, seen_apify_job_ids)
+    except Exception as err:
+        logger.error("Apify source failed: %s", err)
+        errors.append("⚠️ Apify source unavailable; results may be incomplete")
+        apify_jobs = []
     _score_and_publish_jobs(
         apify_jobs,
         resume,
@@ -664,7 +763,8 @@ def run_apify_scan(config: dict) -> None:
 
     state["seen_urls"] = list(seen_urls)
     state["seen_apify_job_ids"] = list(seen_apify_job_ids)
-    state["last_scan"] = datetime.now(timezone.utc).isoformat()
+    if not errors:
+        state["last_scan"] = datetime.now(timezone.utc).isoformat()
     save_state(state)
     logger.debug("State saved")
 
@@ -673,28 +773,20 @@ def run_apify_scan(config: dict) -> None:
         job["scan_date"] = scan_date
 
     LAST_SCAN_FILE.parent.mkdir(exist_ok=True)
-    if all_scored_jobs or not errors:
-        LAST_SCAN_FILE.write_text(json.dumps(all_scored_jobs, indent=2))
-    logger.debug(f"Last scan saved: {len(all_scored_jobs)} total jobs → {LAST_SCAN_FILE}")
+    if not errors:
+        _atomic_json(LAST_SCAN_FILE, all_scored_jobs)
+    logger.debug("Last scan %s: %d total jobs → %s", "preserved after failure" if errors else "saved", len(all_scored_jobs), LAST_SCAN_FILE)
 
-    history: list[dict] = []
-    if JOB_HISTORY_FILE.exists():
-        try:
-            history = json.loads(JOB_HISTORY_FILE.read_text())
-        except Exception:
-            history = []
-    existing_urls = {j["url"] for j in history}
-    new_entries = [j for j in all_scored_jobs if j["url"] not in existing_urls]
-    history.extend(new_entries)
-    JOB_HISTORY_FILE.write_text(json.dumps(history, indent=2))
-    logger.debug(f"Job history updated: +{len(new_entries)} new entries ({len(history)} total)")
 
     elapsed = time.time() - scan_start
     top_jobs = sorted([j for j in all_scored_jobs if j.get("score", 0) >= min_score], key=lambda x: x.get("score", 0), reverse=True)[:top_n]
-    logger.info(
-        f"=== Apify LinkedIn scan complete — {len(all_scored_jobs)} jobs found, {len(top_jobs)} top matches "
-        f"({elapsed / 60:.1f} min) ==="
-    )
+    if errors:
+        logger.warning("Apify LinkedIn scan incomplete: %d errors, %d matches saved", len(errors), len(all_scored_jobs))
+    else:
+        logger.info(
+            f"=== Apify LinkedIn scan complete — {len(all_scored_jobs)} jobs found, {len(top_jobs)} top matches "
+            f"({elapsed / 60:.1f} min) ==="
+        )
     if errors:
         logger.info("Apify LinkedIn scan recorded %d error(s).", len(errors))
 
@@ -709,13 +801,13 @@ def run_apify_scan(config: dict) -> None:
 
     if not top_jobs and errors:
         logger.warning("Apify scan incomplete; no empty-result notification will be sent.")
-        return
+        return False
     if not top_jobs:
         logger.info("No matching Apify jobs found today.")
         if telegram_configured:
             msg = f"<b>Apify Job Hunt — {date_str}</b>\nNo new matches today."
             send_telegram(tg["token"], tg["chat_id"], msg)
-        return
+        return True
     logger.info("Apify CSV saved: %s", csv_path)
 
     msg = format_telegram_message(top_jobs, date_str)
@@ -728,15 +820,22 @@ def run_apify_scan(config: dict) -> None:
             logger.warning(f"Apify Telegram send failed — results saved to CSV: {csv_path}")
     else:
         logger.info(f"Apify Telegram not configured — results saved to CSV: {csv_path}")
+    return not errors
 
 
 def _fetch_with_ratelimit(tf: TinyFish, urls: list[str], **kwargs):
     for attempt in range(2):
         try:
             resp = tf.fetch.get_contents(urls, **kwargs)
+            for error in getattr(resp, "errors", []) or []:
+                logger.warning("TinyFish fetch failed for %s: %s",
+                               getattr(error, "url", "unknown URL"),
+                               getattr(error, "error", "unknown error"))
             time.sleep(len(urls) * _FETCH_URL_DELAY)
             return resp
-        except RateLimitError:
+        except RateLimitError as exc:
+            if _daily_allowance_exhausted(exc):
+                raise DailyAllowanceExhausted("TinyFish daily fetch allowance exhausted") from exc
             logger.warning("Fetch rate-limited — waiting 65s before retry...")
             time.sleep(65)
         except Exception as e:
@@ -759,10 +858,13 @@ def _fetch_links(tf: TinyFish, urls: list[str]) -> dict[str, list[str]]:
 
 def discover_job_urls(tf: TinyFish, company: dict, seen_urls: set, config: dict) -> list[dict]:
     found_urls: set[str] = set()
+    incomplete = False
 
     for careers_url in _company_careers_urls(company):
         logger.debug(f"  [{company['name']}] Fetching careers page: {careers_url}")
         resp = _fetch_with_ratelimit(tf, [careers_url], format="markdown", links=True)
+        if not resp or not resp.results:
+            incomplete = True
         if resp and resp.results:
             links = resp.results[0].links
             normalized_links = {_unwrap_redirect_url(link) for link in links}
@@ -774,6 +876,8 @@ def discover_job_urls(tf: TinyFish, company: dict, seen_urls: set, config: dict)
             if ats_pages:
                 logger.debug(f"  [{company['name']}] Expanding {len(ats_pages)} ATS listing page(s)...")
                 ats_link_map = _fetch_links(tf, ats_pages[:5])
+                if len(ats_link_map) < len(ats_pages[:5]):
+                    incomplete = True
                 ats_jobs = 0
                 for page_links in ats_link_map.values():
                     for link in page_links:
@@ -797,11 +901,16 @@ def discover_job_urls(tf: TinyFish, company: dict, seen_urls: set, config: dict)
             logger.debug(f"  [{company['name']}] Search: {len(resp.results)} results, {search_new} new job URLs")
             time.sleep(13)
             break
-        except RateLimitError:
+        except RateLimitError as exc:
+            if _daily_allowance_exhausted(exc):
+                raise DailyAllowanceExhausted("TinyFish daily search allowance exhausted") from exc
             logger.warning(f"  [{company['name']}] Search rate-limited — waiting 60s...")
+            if attempt == 1:
+                incomplete = True
             time.sleep(62)
         except Exception as e:
             logger.error(f"  [{company['name']}] Search error: {e}")
+            incomplete = True
             time.sleep(13)
             break
 
@@ -816,6 +925,8 @@ def discover_job_urls(tf: TinyFish, company: dict, seen_urls: set, config: dict)
         }
         for u in found_urls
     ]
+    if incomplete:
+        raise IncompleteDiscovery(new)
     return new
 
 
@@ -827,8 +938,7 @@ def fetch_job_details(tf: TinyFish, jobs: list[dict]) -> list[dict]:
         logger.debug(f"  Fetching details for {len(batch)} job(s): {[j['title'][:40] for j in batch]}")
         resp = _fetch_with_ratelimit(tf, urls, format="markdown")
         if not resp:
-            enriched.extend(batch)
-            continue
+            raise RuntimeError("Job detail fetch failed; jobs remain retryable")
         fetched = {r.url: r for r in resp.results}
         for job in batch:
             r = fetched.get(job["url"])
@@ -837,9 +947,25 @@ def fetch_job_details(tf: TinyFish, jobs: list[dict]) -> list[dict]:
                 job["title"] = r.title or job["title"]
                 logger.debug(f"    Fetched '{job['title']}' — {len(r.text)} chars")
             else:
-                logger.debug(f"    No content for: {job['url']}")
+                raise RuntimeError("Job detail fetch incomplete; jobs remain retryable")
             enriched.append(job)
     return enriched
+
+
+def _parse_score_response(raw: str, expected: int, strict: bool) -> list[dict]:
+    decoder = json.JSONDecoder()
+    for match in re.finditer(r"\[", raw):
+        try:
+            scored, _ = decoder.raw_decode(raw, match.start())
+        except ValueError:
+            continue
+        if not isinstance(scored, list) or not all(isinstance(item, dict) for item in scored):
+            continue
+        numbers = [item.get("job_number") for item in scored]
+        if strict and sorted(numbers, key=str) != sorted(range(1, expected + 1), key=str):
+            continue
+        return scored
+    raise ValueError("LLM returned invalid or incomplete job scores")
 
 
 def score_jobs(jobs: list[dict], resume: str, config: dict) -> list[dict]:
@@ -873,21 +999,16 @@ def score_jobs(jobs: list[dict], resume: str, config: dict) -> list[dict]:
     logger.debug(f"  Scoring {len(jobs)} job(s) via LLM (min_score={min_score})...")
     t0 = time.time()
     try:
-        raw = chat_with_llm(
-            config,
-            messages=[{"role": "user", "content": prompt}],
-            temperature=0.1,
-        )
+        for attempt in range(2):
+            raw = chat_with_llm(config, messages=[{"role": "user", "content": prompt}], temperature=0.1)
+            try:
+                scored = _parse_score_response(raw, len(filtered_jobs), bool(config.get("_raise_scoring_errors")))
+                break
+            except ValueError:
+                if attempt:
+                    raise
+                logger.warning("Invalid scoring response; retrying the batch once")
         elapsed = time.time() - t0
-        start, end = raw.find("["), raw.rfind("]") + 1
-        if start == -1:
-            raise ValueError("LLM returned no JSON array")
-        scored = json.loads(raw[start:end])
-        if not isinstance(scored, list):
-            raise ValueError("LLM returned invalid scores")
-        numbers = [item.get("job_number") for item in scored if isinstance(item, dict)]
-        if config.get("_raise_scoring_errors") and sorted(numbers, key=str) != sorted(range(1, len(filtered_jobs) + 1), key=str):
-            raise ValueError("LLM returned incomplete or duplicate job scores")
         logger.debug(f"  LLM scoring complete in {elapsed:.1f}s — {len(scored)} results parsed")
     except Exception as e:
         logger.error(f"  Scoring error: {e}")
@@ -991,7 +1112,8 @@ def _export_to_csv(jobs: list[dict], label: str) -> Path:
     return out_path
 
 
-def run_scan(config: dict, companies: list[dict]) -> None:
+@exclusive_scan
+def run_scan(config: dict, companies: list[dict]) -> bool:
     scan_start = time.time()
     total = len(companies)
 
@@ -1025,7 +1147,7 @@ def run_scan(config: dict, companies: list[dict]) -> None:
         logger.debug("TinyFish client initialised")
     except Exception as e:
         logger.error(f"TinyFish init error: {e}")
-        return
+        return False
 
     resume_path = Path(config.get("candidate", {}).get("resume_path", "resume/YOUR_RESUME.md"))
     resume = resume_path.read_text()
@@ -1052,16 +1174,30 @@ def run_scan(config: dict, companies: list[dict]) -> None:
 
     for idx, company in enumerate(companies, 1):
         logger.info(f"[{idx}/{total}] Scanning {company['name']}...")
+        stage = "discovery"
         try:
-            new_jobs = discover_job_urls(tf, company, seen_urls, config)
+            partial_discovery = False
+            try:
+                new_jobs = discover_job_urls(tf, company, seen_urls, config)
+            except IncompleteDiscovery as exc:
+                partial_discovery = True
+                new_jobs = exc.jobs
+                errors.append(f"⚠️ {company['name']}: {exc}")
+                _record_company_status(company, "failed", stage="discovery")
+                logger.warning("  Discovery incomplete; processing %d found job(s)", len(new_jobs))
             if not new_jobs:
+                if partial_discovery:
+                    continue
                 logger.info("  No new job URLs found")
+                _record_company_status(company, "no_new_jobs", count=0)
                 companies_scanned += 1
                 continue
 
             logger.info(f"  {len(new_jobs)} new job URL(s) — fetching details...")
+            stage = "details"
             new_jobs = fetch_job_details(tf, new_jobs)
             logger.info(f"  Scoring {len(new_jobs)} job(s)...")
+            stage = "scoring"
             scored: list[dict] = []
             try:
                 for i in range(0, len(new_jobs), 10):
@@ -1072,11 +1208,18 @@ def run_scan(config: dict, companies: list[dict]) -> None:
             except Exception as score_err:
                 logger.error(f"  Scoring failed: {score_err}")
                 errors.append(f"⚠️ Scoring failed for {company['name']}: {score_err}")
+                _record_company_status(company, "failed", stage=stage)
                 continue
 
+            for job in scored:
+                job["scan_date"] = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            stage = "persistence"
+            _append_history(scored)
             seen_urls.update(j["url"] for j in new_jobs)
             state["seen_urls"] = list(seen_urls)
             save_state(state)
+            if not partial_discovery:
+                _record_company_status(company, "success", count=len(new_jobs))
 
             if scored:
                 all_scored_jobs.extend(scored)
@@ -1096,17 +1239,25 @@ def run_scan(config: dict, companies: list[dict]) -> None:
                     else:
                         logger.warning("  Discord send failed for scored jobs.")
 
-            companies_scanned += 1
+            if not partial_discovery:
+                companies_scanned += 1
 
+        except DailyAllowanceExhausted as company_err:
+            errors.append(f"⚠️ {company_err}; remaining companies were not checked")
+            logger.warning("%s; stopping the scan without marking remaining companies checked", company_err)
+            _record_company_status(company, "failed", stage="daily_allowance_exhausted")
+            break
         except Exception as company_err:
             msg = f"❌ {company['name']}: {company_err}"
             errors.append(msg)
             logger.error(f"  Company scan failed: {company_err}")
+            _record_company_status(company, "failed", stage=stage)
             continue
 
     state["seen_urls"] = list(seen_urls)
     state["seen_apify_job_ids"] = list(seen_apify_job_ids)
-    state["last_scan"] = datetime.now(timezone.utc).isoformat()
+    if not errors:
+        state["last_scan"] = datetime.now(timezone.utc).isoformat()
     save_state(state)
     logger.debug("State saved")
 
@@ -1120,28 +1271,20 @@ def run_scan(config: dict, companies: list[dict]) -> None:
         job["scan_date"] = scan_date
 
     LAST_SCAN_FILE.parent.mkdir(exist_ok=True)
-    if all_scored_jobs or not errors:
-        LAST_SCAN_FILE.write_text(json.dumps(all_scored_jobs, indent=2))
+    if not errors:
+        _atomic_json(LAST_SCAN_FILE, all_scored_jobs)
     logger.debug(f"Last scan saved: {len(all_scored_jobs)} total jobs → {LAST_SCAN_FILE}")
 
-    history: list[dict] = []
-    if JOB_HISTORY_FILE.exists():
-        try:
-            history = json.loads(JOB_HISTORY_FILE.read_text())
-        except Exception:
-            history = []
-    existing_urls = {j["url"] for j in history}
-    new_entries = [j for j in all_scored_jobs if j["url"] not in existing_urls]
-    history.extend(new_entries)
-    JOB_HISTORY_FILE.write_text(json.dumps(history, indent=2))
-    logger.debug(f"Job history updated: +{len(new_entries)} new entries ({len(history)} total)")
 
     elapsed = time.time() - scan_start
-    logger.info(
-        f"=== Scan complete — {companies_scanned}/{total} companies, "
-        f"{len(all_scored_jobs)} jobs found, {len(top_jobs)} top matches "
-        f"({elapsed / 60:.1f} min) ==="
-    )
+    if errors:
+        logger.warning("Scan incomplete: %d/%d companies completed, %d errors, %d matches saved", companies_scanned, total, len(errors), len(all_scored_jobs))
+    else:
+        logger.info(
+            f"=== Scan complete — {companies_scanned}/{total} companies, "
+            f"{len(all_scored_jobs)} jobs found, {len(top_jobs)} top matches "
+            f"({elapsed / 60:.1f} min) ==="
+        )
 
     if top_jobs:
         logger.info("Top matches:")
@@ -1162,13 +1305,13 @@ def run_scan(config: dict, companies: list[dict]) -> None:
 
     if not top_jobs and errors:
         logger.warning("Scan incomplete; no empty-result notification will be sent.")
-        return
+        return False
     if not top_jobs:
         logger.info("No matching jobs found today.")
         if telegram_configured:
             msg = f"<b>Job Hunt ? {date_str}</b>\nNo new matches today."
             send_telegram(tg["token"], tg["chat_id"], msg)
-        return
+        return True
 
     msg = format_telegram_message(top_jobs, date_str)
     logger.info("\n" + msg)
@@ -1184,3 +1327,4 @@ def run_scan(config: dict, companies: list[dict]) -> None:
     else:
         logger.info(f"Telegram not configured ? results saved to CSV: {csv_path}")
         logger.info("Add telegram.token and telegram.chat_id to config.json to enable notifications.")
+    return not errors

@@ -69,7 +69,7 @@ def test_fallback_all_models_fail(monkeypatch):
     def create(**k):
         raise RuntimeError("boom")
 
-    with pytest.raises(RuntimeError, match="All LLM models failed"):
+    with pytest.raises(RuntimeError, match="All openrouter models failed"):
         llm_utils.chat_with_fallback(_client(create), {}, [{"role": "user", "content": "x"}])
 
 
@@ -118,6 +118,20 @@ def test_chat_with_llm_routes_claude_cli(monkeypatch):
 def test_chat_with_llm_routes_deepseek(monkeypatch):
     monkeypatch.setattr(llm_utils, "_chat_with_deepseek", lambda *a, **k: "DS")
     assert llm_utils.chat_with_llm({"llm_provider": "deepseek"}, []) == "DS"
+
+
+def test_configured_provider_order_preserves_fallback(monkeypatch):
+    calls = []
+    def google(*args):
+        calls.append('google')
+        raise RuntimeError('unavailable')
+    def deepseek(*args):
+        calls.append('deepseek')
+        return 'ok'
+    monkeypatch.setattr(llm_utils, '_chat_with_google', google)
+    monkeypatch.setattr(llm_utils, '_chat_with_deepseek', deepseek)
+    assert llm_utils.chat_with_llm({'llm_provider': 'deepseek', 'llm_provider_order': ['google', 'deepseek']}, []) == 'ok'
+    assert calls == ['google', 'deepseek']
 
 
 def test_chat_with_llm_falls_back_deepseek_to_mistral(monkeypatch):

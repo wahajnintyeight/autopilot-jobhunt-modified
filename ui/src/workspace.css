@@ -1,0 +1,92 @@
+@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&display=swap');
+:root { --workspace-ground: #f4f6fa; --workspace-ink: #172238; --workspace-muted: #63718b; --workspace-line: #e3e8f0; --workspace-accent: #4058c8; --workspace-paper: #fff; }
+html, body { margin:0; min-width:320px; overflow-x:clip; background:var(--workspace-ground); color:var(--workspace-ink); }
+body { font-family:var(--mantine-font-family); }
+.topbar-m { background:var(--workspace-paper); border-color:var(--workspace-line); }
+.brand-symbol-m { display:grid; place-items:center; width:36px; height:36px; border-radius:10px; color:var(--workspace-paper); background:var(--workspace-accent); font-weight:800; }
+.sidebar-m { background:var(--workspace-paper); border-color:var(--workspace-line); }
+.sidebar-m .mantine-NavLink-root { border-radius:8px; margin-bottom:4px; font-weight:600; }
+.sidebar-foot-m { margin-top:auto; padding:16px 12px; border-top:1px solid var(--workspace-line); }
+.workspace-m { max-width:1500px; margin:0 auto; padding:32px 24px 70px; }
+.page-heading-m { display:flex; align-items:end; justify-content:space-between; gap:20px; margin-bottom:28px; }
+.page-heading-m h1 { font-size:clamp(28px,3vw,38px); line-height:1.15; letter-spacing:-.035em; }
+.stat-m { min-height:122px; border-color:var(--workspace-line); }
+.stat-value-m { font-size:30px; line-height:1.1; font-weight:800; letter-spacing:-.04em; margin:10px 0 5px; }
+.overview-m { display:grid; grid-template-columns:minmax(0,1.65fr) minmax(310px,.75fr); gap:24px; align-items:start; }
+.job-list-m { border:1px solid var(--workspace-line); border-radius:10px; background:var(--workspace-paper); overflow:clip; }
+.job-item-m { display:grid; grid-template-columns:48px minmax(0,1fr) auto; gap:18px; align-items:start; width:100%; padding:20px; border:0; border-bottom:1px solid var(--workspace-line); background:var(--workspace-paper); color:inherit; text-align:left; cursor:pointer; font:inherit; }
+.job-item-m:last-child { border-bottom:0; }
+.job-item-m:hover { background:var(--workspace-ground); }
+.job-item-m:focus-visible,.mobile-nav-m button:focus-visible { outline:2px solid var(--workspace-accent); outline-offset:-3px; }
+.job-score-m { display:grid; place-items:center; width:46px; height:48px; border-radius:8px; background:var(--workspace-ground); color:var(--workspace-accent); line-height:1; }
+.job-score-m strong { font-size:17px; align-self:end; }.job-score-m span { font-size:9px; align-self:start; margin-top:4px; font-weight:700; }
+.job-info-m { min-width:0; display:grid; gap:5px; }.job-info-m strong { font-size:15px; overflow-wrap:anywhere; }.job-info-m span,.job-info-m small { color:var(--workspace-muted); line-height:1.45; overflow-wrap:anywhere; }.job-info-m span { font-size:13px; }.job-info-m small { font-size:12px; }.job-info-m b { font-weight:400; }
+.job-side-m { display:grid; justify-items:end; gap:9px; }.job-side-m span:last-child { color:var(--workspace-muted); font-size:11px; white-space:nowrap; }
+.health-m { border-color:var(--workspace-line); }.health-row-m { padding:6px 0; }.activity-m { display:grid; gap:3px; }.excerpt-m { white-space:pre-wrap; overflow-wrap:anywhere; }
+.filters-m { display:grid; grid-template-columns:minmax(220px,2fr) repeat(4,minmax(120px,1fr)); gap:10px; }.loading-m { display:flex; gap:10px; align-items:center; justify-content:center; min-height:100vh; }.mobile-nav-m { display:none; }
+@media(max-width:1000px){.overview-m { grid-template-columns:minmax(0,1fr); }.filters-m { grid-template-columns:repeat(2,minmax(0,1fr)); }.filters-m > :first-child { grid-column:1/-1; }}
+@media(max-width:48em){.workspace-m { padding:20px 4px 88px; }.page-heading-m { align-items:flex-start; flex-direction:column; }.page-heading-m h1 { font-size:28px; }.topbar-m .mantine-Badge-root { display:none; }.topbar-m .mantine-Button-label { display:none; }.topbar-m .mantine-Button-section { margin:0; }.job-item-m { grid-template-columns:42px minmax(0,1fr); gap:12px; padding:16px; }.job-score-m { width:40px;height:44px; }.job-side-m { grid-column:2; justify-items:start; grid-auto-flow:column; justify-content:start; }.mobile-nav-m { position:fixed; bottom:0; left:0; right:0; z-index:100; display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); border-top:1px solid var(--workspace-line); background:var(--workspace-paper); padding:6px 4px max(6px,env(safe-area-inset-bottom)); }.mobile-nav-m button { display:grid; justify-items:center; gap:3px; border:0; border-radius:8px; padding:5px 0; background:transparent; color:var(--workspace-muted); font:inherit; font-size:10px; cursor:pointer; white-space:nowrap; }.mobile-nav-m button.active { color:var(--workspace-accent); background:var(--workspace-ground); }}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;transition-duration:.01ms!important;}}
+
+/* Hallmark · pre-emit critique: P4 H5 E4 S4 R5 V4 · screenshot-led workspace */
+:root {
+  --workspace-ground: #e9e9eb;
+  --workspace-ink: #19191c;
+  --workspace-muted: #626268;
+  --workspace-line: #e5e5e7;
+  --workspace-accent: #171719;
+  --workspace-paper: #fff;
+  --workspace-icon-bg: #f8f4f5;
+  --workspace-focus: #4b4b50;
+}
+body { color: var(--workspace-ink); }
+.topbar-m { box-shadow: none; }
+.brand-symbol-m { width: 35px; height: 35px; border-radius: 10px; background: var(--workspace-accent); }
+.sidebar-m { align-items: center; padding: 14px 5px !important; }
+.sidebar-m .mantine-NavLink-root { width: 64px; min-height: 66px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; padding: 5px 2px; margin: 0 0 5px; color: var(--workspace-muted); background: transparent; }
+.sidebar-m .mantine-NavLink-section { display: grid; place-items: center; width: 32px; height: 32px; margin: 0; border-radius: 9px; background: var(--workspace-icon-bg); color: var(--workspace-ink); }
+.sidebar-m .mantine-NavLink-body { flex: 0 0 auto; }
+.sidebar-m .mantine-NavLink-label { font-size: 10px; font-weight: 500; line-height: 1; white-space: nowrap; }
+.sidebar-m .mantine-NavLink-root[data-active] { color: var(--workspace-ink); background: transparent; }
+.sidebar-m .mantine-NavLink-root[data-active] .mantine-NavLink-section { background: var(--workspace-accent); color: var(--workspace-paper); }
+.workspace-m { max-width: 1500px; padding: 24px 24px 70px; }
+.page-heading-m { align-items: center; margin-bottom: 20px; }
+.page-heading-m h1 { font-size: clamp(23px,2vw,30px); letter-spacing: -.025em; }
+.summary-strip-m { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); background: var(--workspace-paper); border: 1px solid var(--workspace-line); border-radius: 16px; margin-bottom: 18px; }
+.summary-item-m { min-width: 0; padding: 14px 18px; }
+.summary-item-m + .summary-item-m { border-left: 1px solid var(--workspace-line); }
+.summary-value-m { font-size: 19px; line-height: 1.2; font-weight: 700; color: var(--workspace-ink); }
+.overview-m { grid-template-columns: minmax(0,1.35fr) minmax(300px,1fr); gap: 18px; }
+.matches-panel-m { min-width: 0; background: var(--workspace-paper); border-radius: 17px; overflow: clip; border: 1px solid var(--workspace-line); }
+.panel-header-m { min-height: 64px; padding: 14px 18px; border-bottom: 1px solid var(--workspace-line); }
+.panel-header-m h3, .health-m h3 { font-size: 16px; letter-spacing: 0; }
+.matches-panel-m .job-list-m { border: 0; border-radius: 0; }
+.job-item-m { grid-template-columns: 40px minmax(0,1fr) auto; gap: 14px; padding: 18px; }
+.job-score-m { width: 36px; height: 36px; border-radius: 9px; background: var(--workspace-icon-bg); color: var(--workspace-ink); }
+.job-score-m strong { font-size: 14px; }.job-score-m span { font-size: 8px; margin-top: 1px; }
+.job-info-m strong { font-size: 14px; }.job-info-m small { font-size: 12px; }
+.health-m, .overview-m .mantine-Card-root { border-radius: 17px; box-shadow: none; }
+.overview-m .mantine-Card-root { padding: 20px; }
+.overview-m .mantine-Button-root[data-variant="subtle"] { color: var(--workspace-ink); }
+.job-item-m:focus-visible,.mobile-nav-m button:focus-visible { outline-color: var(--workspace-focus); }
+.mobile-nav-m button.active { color: var(--workspace-paper); background: var(--workspace-accent); }
+@media(max-width: 1000px) { .overview-m { grid-template-columns: minmax(0,1fr); } }
+@media(max-width: 48em) {
+  .workspace-m { padding: 18px 4px 90px; }
+  .page-heading-m { align-items: flex-start; }
+  .page-heading-m h1 { font-size: 24px; }
+  .summary-strip-m { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .summary-item-m:nth-child(3) { border-left: 0; }
+  .summary-item-m:nth-child(n+3) { border-top: 1px solid var(--workspace-line); }
+  .summary-item-m { padding: 12px; }
+  .job-item-m { grid-template-columns: 36px minmax(0,1fr); padding: 15px; }
+  .job-side-m { grid-column: 2; }
+  .mobile-nav-m button.active { color: var(--workspace-paper); background: var(--workspace-accent); }
+}
+@media(max-width:48em) {
+  .overview-m { display: flex; flex-direction: column; }
+  .overview-status-m { display: contents; }
+  .overview-status-m > .health-m { order: 0; width: 100%; }
+  .matches-panel-m { order: 1; width: 100%; }
+  .overview-status-m > .activity-card-m { order: 2; width: 100%; }
+}

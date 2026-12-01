@@ -90,7 +90,7 @@ def load_config() -> dict:
     for env_key, config_key in env_mapping.items():
         val = os.getenv(env_key)
         if val is not None and _use_env(val):
-            if env_key == "OPENROUTER_FALLBACK_MODELS":
+            if env_key.endswith("_FALLBACK_MODELS"):
                 config[config_key] = [m.strip() for m in val.split(",")]
             else:
                 config[config_key] = val
@@ -290,9 +290,47 @@ def main() -> None:
         run_ui_server(sys.argv[2:])
         return
 
+    if cmd == "remote-dev":
+        import argparse
+        import asyncio
+        from job_hunt.remote_dev_jobs import search_remote_dev
+        parser = argparse.ArgumentParser(prog="autopilot remote-dev")
+        parser.add_argument("query")
+        parser.add_argument("--board", choices=("backend", "frontend", "java"), default="backend")
+        parser.add_argument("--country", default="PK")
+        parser.add_argument("--limit", type=int, default=20)
+        parser.add_argument("--save", action="store_true")
+        args = parser.parse_args(sys.argv[2:])
+        result = asyncio.run(search_remote_dev(args.query, board=args.board, country=args.country, limit=args.limit))
+        if args.save:
+            from job_hunt.discovery_store import save_jobspy_results
+            result["saved"] = save_jobspy_results(result)
+        print(json.dumps(result, indent=2))
+        if result["sources"][0]["status"] == "failed":
+            sys.exit(1)
+        return
+
+    if cmd == "discover":
+        import argparse
+        from job_hunt.public_discovery import search_wwr
+        parser = argparse.ArgumentParser(prog="autopilot discover")
+        parser.add_argument("query", nargs="?", default="backend")
+        parser.add_argument("--limit", type=int, default=20)
+        parser.add_argument("--save", action="store_true")
+        args = parser.parse_args(sys.argv[2:])
+        result = search_wwr(args.query, args.limit)
+        if args.save:
+            from job_hunt.discovery_store import save_jobspy_results
+            result["saved"] = save_jobspy_results(result)
+        print(json.dumps(result, indent=2))
+        return
+
     if cmd == "jobspy-scan":
         from job_hunt.discovery_scan import run_jobspy_scan
-        print(json.dumps(run_jobspy_scan(load_config()), indent=2))
+        result = run_jobspy_scan(load_config())
+        print(json.dumps(result, indent=2))
+        if result.get("errors"):
+            sys.exit(1)
         return
 
     if cmd == "research":
@@ -329,11 +367,13 @@ def main() -> None:
 
     if cmd == "scan":
         from job_hunt.scanner import run_scan
-        run_scan(config, load_companies())
+        if run_scan(config, load_companies()) is False:
+            sys.exit("Scan incomplete; check scan activity and provider limits.")
 
     elif cmd == "apify":
         from job_hunt.scanner import run_apify_scan
-        run_apify_scan(config)
+        if run_apify_scan(config) is False:
+            sys.exit("Apify scan incomplete; check source status.")
 
     elif cmd == "draft":
         if len(sys.argv) < 3:

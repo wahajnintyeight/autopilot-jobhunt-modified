@@ -341,8 +341,9 @@ def test_fetch_apify_linkedin_jobs(monkeypatch):
             ])
 
     class FakeActor:
-        def call(self, run_input=None, logger="default"):
+        def call(self, run_input=None, logger="default", run_timeout=None):
             assert run_input["limit"] == 2
+            assert run_timeout.total_seconds() == 900
             assert run_input["skipJobId"] == ["config-id", "old-id"]
             assert logger is None
             return {"defaultDatasetId": "ds1"}
@@ -379,7 +380,7 @@ def test_fetch_apify_linkedin_jobs_accepts_run_object(monkeypatch):
             ])
 
     class FakeActor:
-        def call(self, run_input=None):
+        def call(self, run_input=None, logger=None, run_timeout=None):
             return types.SimpleNamespace(default_dataset_id="ds1")
 
     class FakeClient:
@@ -454,17 +455,21 @@ def test_apify_keyword_filters_exclude_go_and_require_keywords():
 
 
 def test_apify_freshness_and_applicant_limits():
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+    fresh = now.isoformat()
+    old = (now - timedelta(hours=30)).isoformat()
     cfg = {"maxApplicants": 20, "maxAgeHours": 15}
     assert scanner._matches_apify_freshness_and_applicant_limits(
-        {"applicationsCount": "19 applicants", "postedDate": "2026-07-12T00:00:00.000Z"},
+        {"applicationsCount": "19 applicants", "postedDate": fresh},
         cfg,
     )
     assert not scanner._matches_apify_freshness_and_applicant_limits(
-        {"applicationsCount": "20 applicants", "postedDate": "2026-07-12T00:00:00.000Z"},
+        {"applicationsCount": "20 applicants", "postedDate": fresh},
         cfg,
     )
     assert not scanner._matches_apify_freshness_and_applicant_limits(
-        {"applicationsCount": "10 applicants", "postedDate": "2026-07-10T00:00:00.000Z"},
+        {"applicationsCount": "10 applicants", "postedDate": old},
         cfg,
     )
 
@@ -493,7 +498,7 @@ def scan_setup(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "resume.md").write_text("Senior ML engineer, 10 YOE.")
     monkeypatch.setattr(scanner, "TinyFish", lambda **_: object())
-    monkeypatch.setattr(scanner, "discover_job_urls", lambda tf, co, seen: [
+    monkeypatch.setattr(scanner, "discover_job_urls", lambda tf, co, seen, config: [
         {"url": "https://x.co/jobs/1", "title": "MLE", "company": co["name"],
          "location": co["location"], "region": co["region"]}])
     monkeypatch.setattr(scanner, "fetch_job_details", lambda tf, jobs: jobs)
@@ -533,9 +538,12 @@ def test_run_scan_scoring_failure_fallback(scan_setup, monkeypatch):
     monkeypatch.setattr(scanner, "score_jobs", boom)
     monkeypatch.setattr(scanner, "send_telegram", lambda *a: True)
     cfg, companies = scan_setup
+    scanner.LAST_SCAN_FILE.parent.mkdir(exist_ok=True)
+    scanner.LAST_SCAN_FILE.write_text('[ {"url": "previous"} ]')
     scanner.run_scan(cfg, companies)
     saved = json.loads(scanner.LAST_SCAN_FILE.read_text())
-    assert saved  # unscored fallback saved
+    assert saved == [{"url": "previous"}]
+    assert "https://x.co/jobs/1" not in scanner.load_state()["seen_urls"]
 
 
 def test_run_apify_scan(monkeypatch, tmp_path):

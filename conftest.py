@@ -5,7 +5,17 @@ scanner/drafter stubs the one seam — `job_hunt.llm_utils.chat_with_llm`, impor
 as a module-level name into `scanner` and `drafter`. `fake_llm` patches it in place;
 `clean_env` strips host API keys so a developer's shell can't leak into assertions.
 """
+import logging
+
 import pytest
+
+# Modules create their loggers at import time, before per-test chdir fixtures.
+# Prevent the test suite from appending simulated scans to a live scan.log.
+for _name in ("autopilot", "autopilot.service"):
+    _logger = logging.getLogger(_name)
+    if not _logger.handlers:
+        _logger.addHandler(logging.NullHandler())
+    _logger.setLevel(logging.DEBUG)
 
 # Every credential/config env var that could leak from the host shell into a test.
 _ENV_KEYS = (

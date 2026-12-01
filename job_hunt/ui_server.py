@@ -10,6 +10,8 @@ import os
 import re
 import subprocess
 import tempfile
+import threading
+import time
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -22,6 +24,9 @@ LOG_FILE = ROOT / "scan.log"
 STATIC_DIR = ROOT / "ui" / "dist"
 CONFIG_FILE = ROOT / "config.json"
 COMPANIES_FILE = ROOT / "companies.json"
+_COMPANIES_LOCK = threading.Lock()
+_CANDIDATE_SEARCH_LOCK = threading.Lock()
+_CANDIDATE_LAST_SEARCH = 0.0
 
 _LOG_RE = re.compile(r"^\[(?P<timestamp>[^]]+)\]\s+(?P<level>\w+)\s+(?P<message>.*)$")
 _START_RE = re.compile(r"Starting (?P<task>[\w-]+)")
@@ -223,8 +228,8 @@ def _ui_search_config(config: dict, companies: list) -> dict:
             {
                 "name": schedule.get("name", ""),
                 "action": schedule.get("action", ""),
-                "cron": schedule.get("cron", ""),
-                "cadence": cadence(schedule.get("cron", "")),
+                "cron": schedule.get("cron", "") or (f"every {schedule['interval_hours']} hours" if schedule.get("interval_hours") else ""),
+                "cadence": (f"Every {schedule['interval_hours']} hours" if schedule.get("interval_hours") else cadence(schedule.get("cron", ""))),
             }
             for schedule in service.get("schedules", [])
             if isinstance(schedule, dict)
@@ -247,6 +252,30 @@ def _service_state() -> str:
         return "unknown"
 
 
+def _scheduler_runtime_status(config: dict, service_state: str) -> dict:
+    """Distinguish configured schedules from those loaded by the service process."""
+    snapshot = _read_json("scheduler_runtime.json", {})
+    if service_state != "active" or not isinstance(snapshot, dict) or not snapshot.get("pid"):
+        return {"status": "not_confirmed"}
+    try:
+        result = subprocess.run(["systemctl", "show", "autopilot-jobhunt", "-p", "MainPID", "--value"],
+                                capture_output=True, text=True, timeout=2, check=False)
+        if result.returncode != 0 or int(result.stdout.strip()) != snapshot["pid"]:
+            return {"status": "not_confirmed"}
+    except (FileNotFoundError, OSError, subprocess.TimeoutExpired, ValueError):
+        return {"status": "not_confirmed"}
+    configured = config.get("service", {}).get("schedules") or config.get("service", {}).get("tasks") or []
+    loaded = snapshot.get("tasks", [])
+    if not isinstance(configured, list) or not isinstance(loaded, list):
+        return {"status": "not_confirmed"}
+    def signatures(tasks):
+        return sorted((str(task.get("name", "")), str(task.get("action", "")).lower(), str(task.get("cron", "")).strip(), str(task.get("interval_hours", ""))) for task in tasks if isinstance(task, dict))
+    desired_timezone = config.get("service", {}).get("timezone")
+    pending = (bool(configured) and signatures(configured) != signatures(loaded)) or (bool(desired_timezone) and desired_timezone != snapshot.get("timezone"))
+    return {"status": "pending_reload" if pending else "loaded", "started_at": snapshot.get("started_at", ""),
+            "timezone": snapshot.get("timezone", ""), "tasks": loaded}
+
+
 def _job_for_ui(job: dict) -> dict:
     content = str(job.get("content") or job.get("snippet") or "")
     return {
@@ -262,7 +291,7 @@ def _job_for_ui(job: dict) -> dict:
         "stack": job.get("stack") or "",
         "worth_applying": job.get("worth_applying"),
         "content": content[:1200],
-        "posted_at": job.get("date_posted") or job.get("posted_at") or "",
+        "posted_at": job.get("date_posted") or job.get("posted_date") or job.get("posted_at") or "",
         "work_arrangement": job.get("work_arrangement") or "",
         "employer_region_evidence": job.get("employer_region_evidence") or "",
         "remote_eligibility_evidence": job.get("remote_eligibility_evidence") or "",
@@ -271,7 +300,7 @@ def _job_for_ui(job: dict) -> dict:
     }
 
 
-def _company_for_ui(company: dict, history: list) -> dict:
+def _company_for_ui(company: dict, history: list, statuses: dict | None = None) -> dict:
     name = str(company.get("name") or "Unnamed company")
     company_jobs = [
         job for job in history
@@ -283,6 +312,10 @@ def _company_for_ui(company: dict, history: list) -> dict:
     urls = [str(company.get("careers_url") or "")] + [str(url) for url in careers_urls if url]
     unique_urls = list(dict.fromkeys(url for url in urls if url))
     last_job = max((str(job.get("scan_date") or "") for job in company_jobs), default="")
+    status_key = str(company.get("careers_url") or company.get("search_domain") or "").strip().casefold().rstrip("/")
+    scan_status = (statuses or {}).get(status_key, {})
+    if not isinstance(scan_status, dict):
+        scan_status = {}
     return {
         "name": name,
         "careers_url": unique_urls[0] if unique_urls else "",
@@ -292,11 +325,52 @@ def _company_for_ui(company: dict, history: list) -> dict:
         "region": str(company.get("region") or "Unclassified"),
         "jobs_found": len(company_jobs),
         "last_job_at": last_job,
-        "source_status": "configured",
+        "source_status": scan_status.get("status", "not_checked"),
+        "source_checked_at": scan_status.get("checked_at", ""),
+        "source_last_success": scan_status.get("last_success", ""),
+        "source_last_error": scan_status.get("last_error", ""),
+        "source_last_error_at": scan_status.get("last_error_at", ""),
+        "source_new_jobs": scan_status.get("new_jobs"),
     }
 
 
-def _add_company(payload: dict) -> dict:
+def _candidate_for_ui(candidate: dict, companies: list) -> dict:
+    result = dict(candidate)
+    name = str(candidate.get("name") or "").strip().casefold()
+    name_matches = [company for company in companies if isinstance(company, dict)
+                    and name and str(company.get("name") or "").strip().casefold() == name]
+    if len(name_matches) == 1:
+        company = name_matches[0]
+        listing_host = (urlparse(str(candidate.get("evidence_url") or "")).hostname or "").casefold().removeprefix("www.")
+        company_domain = str(company.get("search_domain") or "").strip().casefold().removeprefix("www.")
+        shared_hosts = {"linkedin.com", "indeed.com", "weworkremotely.com", "greenhouse.io", "lever.co", "myworkdayjobs.com"}
+        evidence = ["Exact name match in your company watchlist"]
+        if listing_host and listing_host == company_domain and listing_host not in shared_hosts:
+            evidence.append("Listing host matches the watchlist search domain")
+        result["match_evidence"] = evidence
+        result["matched_careers_url"] = company.get("careers_url", "")
+    elif len(name_matches) > 1:
+        result["match_evidence"] = ["Multiple watchlist companies share this name"]
+    for company in companies:
+        if not isinstance(company, dict):
+            continue
+        review = company.get("discovery_review") or {}
+        if isinstance(review, dict) and review.get("listing_url") and review.get("listing_url") == candidate.get("evidence_url"):
+            result.update(status="added", verification="user_confirmed", careers_url=company.get("careers_url", ""),
+                          domain=company.get("search_domain", ""), employer_region=company.get("region", ""),
+                          employer_region_evidence=review.get("region_evidence_url", ""), last_checked=review.get("reviewed_at", ""))
+            return result
+        if name and str(company.get("name") or "").strip().casefold() == name:
+            result["status"] = "possible_match"
+    return result
+
+
+def _add_company(payload: dict, *, review: dict | None = None) -> dict:
+    with _COMPANIES_LOCK:
+        return _add_company_locked(payload, review=review)
+
+
+def _add_company_locked(payload: dict, *, review: dict | None = None) -> dict:
     if not isinstance(payload, dict):
         raise ValueError("Request body must be an object")
 
@@ -331,7 +405,15 @@ def _add_company(payload: dict) -> dict:
         "region": region or "Unclassified",
     }
 
-    companies = _read_project_json(COMPANIES_FILE, [])
+    if review:
+        company["discovery_review"] = review
+
+    try:
+        companies = json.loads(COMPANIES_FILE.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        companies = []
+    except json.JSONDecodeError as exc:
+        raise ValueError("companies.json is invalid; existing watchlist was not changed") from exc
     if not isinstance(companies, list):
         raise ValueError("companies.json is not a list")
     normalized_url = careers_url.rstrip("/").casefold()
@@ -341,6 +423,8 @@ def _add_company(payload: dict) -> dict:
         existing_url = str(existing.get("careers_url") or "").rstrip("/").casefold()
         if str(existing.get("name") or "").strip().casefold() == name.casefold() or existing_url == normalized_url:
             raise FileExistsError("That company or careers URL is already configured")
+        if review and str(existing.get("search_domain") or "").strip().casefold().removeprefix("www.") == search_domain.removeprefix("www."):
+            raise FileExistsError("A company with this search domain is already configured; review the watchlist first")
 
     companies.append(company)
     serialized = json.dumps(companies, ensure_ascii=False, indent=2) + "\n"
@@ -359,6 +443,92 @@ def _add_company(payload: dict) -> dict:
                 pass
         raise
     return _company_for_ui(company, [])
+
+
+def _discovery_candidate(listing_url: str) -> dict:
+    discovery_path = STATE_DIR / "discovery.json"
+    try:
+        discovery = json.loads(discovery_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError("Discovery data is unavailable; refresh and try again") from exc
+    candidates = discovery.get("candidates", []) if isinstance(discovery, dict) else []
+    matches = [candidate for candidate in candidates if isinstance(candidate, dict) and candidate.get("evidence_url") == listing_url]
+    if len(matches) != 1:
+        raise ValueError("The discovery candidate was not found or is ambiguous; refresh and try again")
+    return matches[0]
+
+
+def _suggest_candidate_pages(payload: dict) -> dict:
+    global _CANDIDATE_LAST_SEARCH
+    if not isinstance(payload, dict):
+        raise ValueError("Request body must be an object")
+    candidate = _discovery_candidate(str(payload.get("listing_url") or ""))
+    name = str(candidate.get("name") or "").replace('"', '').strip()[:120]
+    if len(name) < 2:
+        raise ValueError("Candidate has no usable company name")
+    if not _CANDIDATE_SEARCH_LOCK.acquire(blocking=False):
+        raise ValueError("A company search is already running; try again shortly")
+    try:
+        if time.monotonic() - _CANDIDATE_LAST_SEARCH < 15:
+            raise ValueError("Wait 15 seconds between company searches")
+        _CANDIDATE_LAST_SEARCH = time.monotonic()
+        from tinyfish import TinyFish
+        from job_hunt.main import load_config
+        from job_hunt.scanner import _unwrap_redirect_url
+        config = load_config()
+        key = config.get("tinyfish_api_key")
+        if not key:
+            raise ValueError("TinyFish is not configured")
+        try:
+            response = TinyFish(api_key=key).search.query(f'"{name}" official careers jobs', language="en")
+            results = response.results
+            if results is None:
+                raise RuntimeError("Search returned no result collection")
+        except Exception as exc:
+            raise ValueError("Company search failed or was rate-limited; try again later") from exc
+        suggestions, seen = [], set()
+        for item in results:
+            url = _unwrap_redirect_url(str(getattr(item, "url", "") or ""))
+            parsed = urlparse(url)
+            if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password:
+                continue
+            host = parsed.hostname.casefold()
+            try:
+                if not ipaddress.ip_address(host).is_global:
+                    continue
+            except ValueError:
+                if "." not in host:
+                    continue
+            if url in seen:
+                continue
+            seen.add(url)
+            suggestions.append({"url": url, "title": str(getattr(item, "title", "") or "")[:200]})
+            if len(suggestions) == 5:
+                break
+        return {"suggestions": suggestions, "verification": "unverified"}
+    finally:
+        _CANDIDATE_SEARCH_LOCK.release()
+
+
+def _promote_candidate(payload: dict) -> dict:
+    if not isinstance(payload, dict):
+        raise ValueError("Request body must be an object")
+    if payload.get("ownership_confirmed") is not True or payload.get("region_confirmed") is not True:
+        raise ValueError("Confirm that you checked the career page and employer region")
+    if payload.get("region") not in ("EU", "UK", "US"):
+        raise ValueError("Choose the verified employer region: EU, UK or US")
+    evidence_url = str(payload.get("region_evidence_url") or "").strip()
+    parsed = urlparse(evidence_url)
+    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+        raise ValueError("Provide a valid HTTPS employer-region evidence URL")
+    listing_url = str(payload.get("listing_url") or "").strip()
+    candidate = _discovery_candidate(listing_url)
+    review = {"method": "user_confirmed", "listing_url": listing_url,
+              "region_evidence_url": evidence_url, "reviewed_at": datetime.now(timezone.utc).isoformat()}
+    company = {"name": candidate.get("name"), "careers_url": payload.get("careers_url"),
+               "search_domain": payload.get("search_domain"), "region": payload["region"],
+               "location": payload.get("location")}
+    return _add_company(company, review=review)
 
 
 def _history_analytics(history: list) -> dict:
@@ -435,8 +605,12 @@ def _scan_runs(entries: list[dict]) -> list[dict]:
 
 
 def build_dashboard() -> dict:
+    from job_hunt.mcp_research import openings_binary
     last_scan = _read_json("last_scan.json", [])
     history = _read_json("job_history.json", [])
+    company_statuses = _read_json("company_scan_status.json", {})
+    if not isinstance(company_statuses, dict):
+        company_statuses = {}
     discovery = _read_json("discovery.json", {})
     if not isinstance(discovery, dict):
         discovery = {}
@@ -478,9 +652,11 @@ def build_dashboard() -> dict:
                 "top_matches": int(careers_match.group("top")),
             }
 
+    service_state = _service_state()
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),
-        "service": {"state": _service_state(), "tasks": list(task_states.values())},
+        "service": {"state": service_state, "tasks": list(task_states.values()),
+                    "scheduler_runtime": _scheduler_runtime_status(config, service_state)},
         "scan": scan,
         "profile": _ui_profile(config),
         "search": _ui_search_config(config, companies),
@@ -496,13 +672,14 @@ def build_dashboard() -> dict:
         "source_availability": {
             "jobspy_installed": importlib.util.find_spec("jobspy") is not None,
             "apify_enabled": bool(config.get("apify_linkedin", {}).get("enabled")),
+            "openings_installed": bool(openings_binary()),
         },
         "discovery": {
             "jobs": [_job_for_ui(job) for job in discovery.get("jobs", []) if isinstance(job, dict)],
-            "candidates": [candidate for candidate in discovery.get("candidates", []) if isinstance(candidate, dict)],
+            "candidates": [_candidate_for_ui(candidate, companies if isinstance(companies, list) else []) for candidate in discovery.get("candidates", []) if isinstance(candidate, dict)],
             "sources": [source for source in discovery.get("sources", []) if isinstance(source, dict)],
         },
-        "companies": [_company_for_ui(company, history if isinstance(history, list) else []) for company in companies if isinstance(company, dict)],
+        "companies": [_company_for_ui(company, history if isinstance(history, list) else [], company_statuses) for company in companies if isinstance(company, dict)],
         "events": recent_events,
         "new_jobs": [_job_for_ui(job) for job in last_scan] if isinstance(last_scan, list) else [],
         "history": [_job_for_ui(job) for job in reversed(history)] if isinstance(history, list) else [],
@@ -548,7 +725,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         path = unquote(urlparse(self.path).path)
-        if path != "/api/companies":
+        if path not in {"/api/companies", "/api/discovery/promote", "/api/discovery/suggest"}:
             self._send_json({"error": "Not found"}, 404)
             return
 
@@ -561,7 +738,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if length <= 0 or length > 16_384:
                 raise ValueError("Request body is missing or too large")
             payload = json.loads(self.rfile.read(length).decode("utf-8"))
-            company = _add_company(payload)
+            if path == "/api/discovery/suggest":
+                self._send_json(_suggest_candidate_pages(payload))
+                return
+            company = _promote_candidate(payload) if path == "/api/discovery/promote" else _add_company(payload)
         except json.JSONDecodeError:
             self._send_json({"error": "Request body must be valid JSON"}, 400)
             return

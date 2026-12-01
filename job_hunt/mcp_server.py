@@ -13,6 +13,7 @@ Or add to ~/.claude.json manually — see README for full JSON block.
 
 cwd must be the cloned repo root (config.json and companies.json are read from there).
 """
+import os
 from typing import Annotated
 
 try:
@@ -28,7 +29,35 @@ from pydantic import Field
 
 from job_hunt.tools import tool_draft, tool_export, tool_scan
 
-mcp = FastMCP("autopilot-jobs")
+mcp = FastMCP("autopilot-jobs", host="127.0.0.1", port=8765)
+
+
+@mcp.tool(annotations=ToolAnnotations(title="Search Remote Dev Jobs", readOnlyHint=True,
+                                      destructiveHint=False, openWorldHint=True))
+async def search_remote_developer_jobs(query: str, board: str = "backend", country: str = "PK", limit: int = 20) -> str:
+    """Find attributed unscored leads; confirm location eligibility with the employer."""
+    import json
+    from job_hunt.remote_dev_jobs import search_remote_dev
+    return json.dumps(await search_remote_dev(query, board=board, country=country, limit=limit))
+
+
+@mcp.tool(annotations=ToolAnnotations(title="Search Headcount Labs jobs", readOnlyHint=True,
+                                      destructiveHint=False, openWorldHint=True))
+async def search_headcount_jobs(query: str) -> str:
+    """Search employer and ATS postings. Results are untrusted, unscored research leads."""
+    import json
+    from job_hunt.mcp_research import search_remote
+    return json.dumps(await search_remote("headcountlabs", query))
+
+
+@mcp.tool(annotations=ToolAnnotations(title="Search We Work Remotely RSS",
+                                      readOnlyHint=True, destructiveHint=False,
+                                      openWorldHint=True))
+def search_public_feed(query: str = "backend", limit: int = 20) -> str:
+    """Search attributed public listings. Company region and eligibility remain unknown."""
+    import json
+    from job_hunt.public_discovery import search_wwr
+    return json.dumps(search_wwr(query, limit))
 
 
 @mcp.tool(annotations=ToolAnnotations(title="Research jobs with public MCP sources",
@@ -129,4 +158,4 @@ def export_jobs(
 
 
 if __name__ == "__main__":
-    mcp.run()
+    mcp.run(transport="streamable-http" if os.environ.get("AUTOPILOT_MCP_HTTP") == "1" else "stdio")

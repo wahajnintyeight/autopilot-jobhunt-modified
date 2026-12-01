@@ -488,3 +488,49 @@ code, kbd, .eyebrow, .brand-type, .header-health, .hero-note, .readout-head, .re
 }
 .history-details { margin-block: var(--space-md); }
 .history-details summary { cursor: pointer; color: var(--color-ink); font-weight: 600; padding-block: var(--space-sm); }
+
+/* Hallmark · pre-emit critique: P4 H5 E4 S4 R5 V4 · app workspace */
+.main-canvas--overview { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(18rem, .8fr); grid-template-rows: auto auto auto auto auto; align-items: start; gap: var(--space-lg); }
+.main-canvas--overview > .error-banner { grid-column: 1 / -1; }
+.main-canvas--overview > .hero { grid-column: 1 / -1; padding: var(--space-sm) 0 0; box-shadow: none; }
+.main-canvas--overview .hero h1 { font-size: clamp(2rem, 3vw, 2.8rem); }
+.main-canvas--overview > .content-section { grid-column: 1; grid-row: 2 / 5; margin: 0; padding: 0; }
+.main-canvas--overview .overview-grid { grid-template-columns: minmax(0, 1fr); gap: var(--space-lg); }
+.main-canvas--overview > .signal-strip { grid-column: 2; grid-row: 2; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-md); margin: 0; padding: var(--space-lg); }
+.main-canvas--overview .signal-stat { border-inline-start: 0; border-block-start: 1px solid var(--color-rule); padding: var(--space-sm) 0 0; }
+.main-canvas--overview > .metrics-grid { grid-column: 2; grid-row: 3; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-xs); margin: 0; }
+.main-canvas--overview .metric { padding: var(--space-md); }
+.main-canvas--overview .metric strong { font-size: 1.65rem; }
+.main-canvas--overview > .operator-grid, .main-canvas--overview > .search-config-section, .main-canvas--overview > .site-footer { grid-column: 1 / -1; }
+.main-canvas--overview > .operator-grid { grid-row: 5; }
+.main-canvas--overview > .search-config-section { grid-row: 6; }
+.main-canvas--overview > .site-footer { grid-row: 7; }
+.main-canvas--overview .section-head { display: flex; justify-content: space-between; align-items: end; }
+.main-canvas--overview .section-head h2 { font-size: 1.5rem; }
+.main-canvas--overview .section-head__meta { margin-top: var(--space-xs); white-space: normal; }
+.section-action { display: inline-flex; align-items: center; gap: var(--space-xs); flex: none; border: 0; padding: var(--space-xs); background: var(--color-clear); color: var(--color-accent); font: inherit; font-size: .8rem; cursor: pointer; white-space: nowrap; }
+.main-canvas--overview .job-list { gap: 0; border: 1px solid var(--color-rule); border-radius: var(--radius-sm); overflow: clip; background: var(--color-paper-2); }
+.main-canvas--overview .job-row { border: 0; border-radius: 0; box-shadow: none; border-bottom: 1px solid var(--color-rule); }
+.main-canvas--overview .job-row:last-child { border-bottom: 0; }
+.activity-card__head h3 { margin: 0; font-size: 1rem; }
+@media (max-width: 768px) {
+  .main-canvas--overview { display: flex; gap: var(--space-md); }
+  .main-canvas--overview > .hero { order: 0; }
+  .main-canvas--overview > .signal-strip { order: 1; width: 100%; }
+  .main-canvas--overview > .content-section { order: 2; width: 100%; }
+  .main-canvas--overview > .metrics-grid { order: 3; width: 100%; }
+  .main-canvas--overview > .operator-grid { order: 4; }
+  .main-canvas--overview > .search-config-section { order: 5; }
+  .main-canvas--overview > .site-footer { order: 6; }
+  .main-canvas--overview .section-head { align-items: start; }
+}
+@media (min-width: 769px) {
+  .main-canvas--overview:has(> .error-banner) > .error-banner { grid-row: 1; }
+  .main-canvas--overview:has(> .error-banner) > .hero { grid-row: 2; }
+  .main-canvas--overview:has(> .error-banner) > .content-section { grid-row: 3 / 6; }
+  .main-canvas--overview:has(> .error-banner) > .signal-strip { grid-row: 3; }
+  .main-canvas--overview:has(> .error-banner) > .metrics-grid { grid-row: 4; }
+  .main-canvas--overview:has(> .error-banner) > .operator-grid { grid-row: 6; }
+  .main-canvas--overview:has(> .error-banner) > .search-config-section { grid-row: 7; }
+  .main-canvas--overview:has(> .error-banner) > .site-footer { grid-row: 8; }
+}
